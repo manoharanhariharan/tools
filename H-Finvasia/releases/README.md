@@ -8,12 +8,12 @@ covers every executable in this folder.
 
 | File | Kind | Size | SHA-256 |
 | --- | --- | ---: | --- |
-| `h-finvasia-v26.11.30.1.exe` | **desktop app** (double-click) | 23904256 | `f9c80cfefca8f9f6fba3d3e026dd6df3a2c101ca76218175fe78689f5891cc4d` |
-| `h-finvasia-cli-v26.11.30.1.exe` | headless CLI | 10588672 | `2aae15da0b9dd496bba05a351784a892b5e17d400abd1ccade6fd095dc64cf72` |
+| `h-finvasia-v26.11.30.2.exe` | **desktop app** (double-click) | 23904256 | `a6814041e407575f8370782f4843a6a1d9bae924ae27e03fb79dfcb79c61f9fe` |
+| `h-finvasia-cli-v26.11.30.2.exe` | headless CLI | 10588672 | `bcbcf853448c5717f30082ef073244e8c1b1914f412f17402185f89d970de559` |
 
 ## Running the desktop app
 
-Double-click `h-finvasia-v26.11.30.1.exe`. It loads the instrument master from the local
+Double-click `h-finvasia-v26.11.30.2.exe`. It loads the instrument master from the local
 MongoDB (`STOCK.FINVASIA_SYMBOL`) and falls back to a bundled sample when Mongo
 is unavailable. It restores the last watch list and connects live when a valid
 stored session exists.
@@ -21,8 +21,8 @@ stored session exists.
 ## Running the CLI
 
 ```powershell
-.\h-finvasia-cli-v26.11.30.1.exe doctor
-.\h-finvasia-cli-v26.11.30.1.exe master stats
+.\h-finvasia-cli-v26.11.30.2.exe doctor
+.\h-finvasia-cli-v26.11.30.2.exe master stats
 ```
 
 `master` needs a local MongoDB (`FV_MONGO_URI`, default
@@ -30,8 +30,8 @@ stored session exists.
 
 ## A note on older files
 
-`h-finvasia-v*.exe` builds **before** `v26.11.30.1` were CLI-only (the UI did not
-exist yet). From `v26.11.30.1` the unqualified name is the desktop app and the CLI
+`h-finvasia-v*.exe` builds **before** `v26.11.30.2` were CLI-only (the UI did not
+exist yet). From `v26.11.30.2` the unqualified name is the desktop app and the CLI
 is suffixed `-cli`.
 
 ## Adding a build
