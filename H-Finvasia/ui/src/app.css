@@ -3243,7 +3243,7 @@ button.group-card-name:hover {
 
 .group-card-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 72px 62px 18px;
+  grid-template-columns: minmax(0, 1fr) 72px 62px 22px;
   align-items: center;
   gap: 6px;
   padding: 5px 9px;
@@ -3336,13 +3336,25 @@ button.group-card-name:hover {
 }
 
 .group-card-remove {
-  padding: 0 4px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  color: var(--dim);
   opacity: 0;
 }
 
 .group-card-row:hover .group-card-remove,
+.group-card-row.armed .group-card-remove,
 .group-card-remove:focus-visible {
   opacity: 1;
+  color: var(--danger);
+  border-color: var(--danger);
+  background: transparent;
 }
 
 /* ---- sorting and card editing ---- */
@@ -3545,8 +3557,8 @@ button.group-card.new-card-tile:hover {
 button.icon svg,
 .group-card-head .icon svg,
 .group-card-row .group-card-remove svg {
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 12px;
   display: block;
   fill: none;
   stroke: currentColor;
