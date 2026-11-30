@@ -144,7 +144,7 @@ shows the active Index group's members and adds new ones through `index_containe
 non-index instruments. `MarketData` keeps a separate `index_groups` subscription set; both set
 functions share the 100-instrument budget and reconcile minimal plans.
 
-Every instrument row (Index, Stocks list/cards, Market watch, instrument search, option chain)
+Every instrument row (Index, Stocks list/cards, instrument search, option chain)
 right-clicks into `InstrumentMenu`, which resolves `order_target` once and emits the same items:
 F1/F2 when `tradeable`, the option chain when `has_fno`, then the caller's row actions.
 
@@ -160,9 +160,8 @@ as well: every instrument in every group is in the desired-key union, so all car
 when their group is not active. Group membership is re-read after add/remove/delete and at startup.
 The union (group members + active watch + option chain) is capped at the 100-instrument budget, with
 excess keys reported in the plan rather than silently growing the socket. Switching a container
-changes which list is shown; it does not drop the other cards' subscriptions. Market Watch renders
-the same watch+group union (option-chain legs excluded), so instruments present only in a card still
-appear there; its remove action calls `remove_everywhere`, while a card's x is scoped to that group.
+changes which list is shown; it does not drop the other cards' subscriptions. Instruments present only
+in a card remain subscribed even when their group is not active.
 
 The option chain's `groupStrikes`, `pickAtm`, `windowAround`, `deltaOi`, `fillPercent` and
 `defaultTicketPrice` are pure TypeScript in `ui/src/lib/features/chain/chain.ts` and unit-tested. The

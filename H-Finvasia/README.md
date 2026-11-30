@@ -20,13 +20,13 @@ in-house stack: **Tauri 2 + Rust workspace + Svelte 5**.
 | `fv-engine` — tick coalescing, order-rate budget | ✅ |
 | `fv-bridge` — UI-facing market state + DTOs (no Tauri dependency) | ✅ |
 | `src-tauri` — Tauri 2 desktop shell | ✅ |
-| `ui/` — Svelte 5 terminal UI | ✅ (market watch, snap quote, search, diagnostics) |
+| `ui/` — Svelte 5 terminal UI | ✅ (index/stocks, option chain, search, diagnostics) |
 | `fv-cli` — headless harness | ✅ |
 | `fv-market` — REST client | ⬜ Phase 2b |
 | Order entry / books / holdings | order entry (LMT/MKT-protected/SL-L/TSL, confirm ticket + margin) + positions/order book with square-off; holdings pending |
 
 **What works today:** the desktop app launches, loads 182k instruments from your local Mongo (or a
-bundled sample), and shows a live-updating market watch + snap quote fed by a replay capture - no
+bundled sample), and shows live-updating index, stocks and option-chain views fed by a replay capture - no
 credentials required. Search, watch-list editing and diagnostics are wired to the real engine.
 
 **Order entry** is wired through a prepared ticket: hover a CE/PE row, press B or S, review the
@@ -97,11 +97,11 @@ state), **Funds available**, **RPNL**, **MTM**. The larger chevron at the right 
 single-line band with the feed state, account, cash, RPNL, MTM and position count; the same
 right-hand control expands it again and the choice is remembered. RPNL and MTM are recomputed from
 the position snapshot plus live websocket LTPs, so the header moves with the market. The icon-labelled
-top-level tabs are **Index**, **Stocks**, one or more **Option chain** tabs, **Market watch** and
-**Settings**. Pinning a chain turns it into its own top-level tab and leaves a fresh Option chain tab
-for the next underlying, so there is no second tab bar. Settings contains Order defaults, Appearance
-and Diagnostics, so there is no hidden More menu. Positions and the order book live in the bottom
-dock, keeping the working area uncluttered.
+top-level tabs are **Index**, **Stocks**, one or more **Option chain** tabs and **Settings**. Pinning
+a chain turns it into its own top-level tab and leaves a fresh Option chain tab for the next
+underlying, so there is no second tab bar. Settings contains Order defaults, Appearance and
+Diagnostics, so there is no hidden More menu. Positions and the order book live in the bottom dock,
+keeping the working area uncluttered.
 
 **Stocks** has two layouts. **List** shows the watched stocks in the active group; use the search
 bar above it to find an NSE stock. The groups sidebar creates, deletes and renames lists
@@ -126,11 +126,6 @@ with Stocks, so both tabs always use the same layout. Both layouts share rename,
 drag-reorder, per-card sort/collapse, add/remove and the unified right-click menu. The list toolbar
 switches groups, filters the current list and adds an index to the active group. The first run creates
 an **Indices** card containing the master's index instruments.
-
-**Market watch** shows the union of the active watch list and every Stocks group member, so indices
-and instruments living only in cards still appear there. Its **x** removes an instrument from every
-owner (active list and groups); the per-card **x** removes only from that card. The full-master search
-box at the top adds directly to the active group.
 
 **Option chain** starts blank when opened directly. Type an underlying and pick it from the local
 suggestions; the expiry, strikes, ATM and filter controls then appear. Opening a chain from a row
@@ -180,13 +175,11 @@ on this machine and applied before the next first paint.
 2. The app restores the last watch list and, when a stored session is valid, connects the live feed
    automatically. The UI has no demo/replay switch; bundled captures remain available to the
    headless CLI and CI (`FV_AUTOSTART_DEMO=1`).
-3. Click a row to load the snap quote. **Market watch** now carries the full master search box and
-   adds any instrument directly to the watch list. The **Stocks -> Cards** view can also add
-   instruments to any specific group with its **+** button.
-   Search is relaxed and multi-term: `nifty 25800`, `25800 nifty`, `NIFTY 26NOV 25800` all find the
+3. Use the **Stocks** list search or a card's **+** button to add an instrument to a group. Search is
+   relaxed and multi-term: `nifty 25800`, `25800 nifty`, `NIFTY 26NOV 25800` all find the
    25800-strike NIFTY contracts. Adding an instrument while **live** subscribes it on the open socket
    immediately - no reconnect, no manual refresh.
-4. **Right-click any instrument row** (Index, Stocks, Market watch, instrument search, option chain)
+4. **Right-click any instrument row** (Index, Stocks, instrument search, option chain)
    for the same actions everywhere: **F1 - Buy**, **F2 - Sell** when the instrument is tradeable, and
    **Open option chain (UNDERLYING)** when its underlying has derivatives. Row-specific actions such as
    remove-from-group or add-to-card are appended below. Choosing the chain switches to the Option chain

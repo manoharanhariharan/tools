@@ -1899,11 +1899,6 @@ button.acct-toggle:hover {
   --tab-soft: rgba(217, 164, 65, 0.12);
 }
 
-.ws-tab.intent-market {
-  --tab-tone: #b05bd8;
-  --tab-soft: rgba(176, 91, 216, 0.12);
-}
-
 .ws-tab.intent-settings {
   --tab-tone: #8d9db2;
   --tab-soft: rgba(141, 157, 178, 0.12);
@@ -1943,14 +1938,6 @@ button.acct-toggle:hover {
 }
 
 .workspace-body > .panel {
-  flex: 1;
-}
-
-.ws-split {
-  display: grid;
-  grid-template-columns: 1fr 320px;
-  gap: 12px;
-  min-height: 0;
   flex: 1;
 }
 

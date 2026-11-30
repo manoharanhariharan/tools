@@ -1282,10 +1282,10 @@ refreshed and hit `Limits`/`PositionBook` on every probe run. `positions_load`, 
 
 ### Phase 2s - workspace tabs, card controls and release stamp (implemented)
 
-- Tabs are now **Index**, **Stocks**, dynamic **Option chain** tabs, **Market watch** and
-  **Settings**, all visible with icons and intent colours. Pinned chains are top-level tabs; the
-  secondary chain tab bar was removed. The hidden More menu and Groups tab were also removed;
-  Order defaults, Appearance and Diagnostics live inside Settings.
+- Tabs are now **Index**, **Stocks**, dynamic **Option chain** tabs and **Settings**, all visible
+  with icons and intent colours. Pinned chains are top-level tabs; the secondary chain tab bar was
+  removed. The hidden More menu and Groups tab were also removed; Order defaults, Appearance and
+  Diagnostics live inside Settings.
 - Tab corners use a solid 6 px radius instead of pills, and the F1/F2 hint no longer sits between
   tabs.
 - The account-strip collapse/expand control is a single larger right-hand chevron in both states.
@@ -1348,10 +1348,12 @@ refreshed and hit `Limits`/`PositionBook` on every probe run. `positions_load`, 
 
 ### Phase 2w - unified instrument menu, index workspace and resizable books (implemented)
 
-- Every instrument row (Index, Stocks list, Stocks cards, Market watch, instrument search, option
-  chain) now right-clicks into one menu: **F1 - Buy**, **F2 - Sell** when tradeable, **Open option
-  chain (underlying)** when F&O exists, then row-specific actions. A non-tradeable index shows an
+- Every instrument row (Index, Stocks list, Stocks cards, instrument search, option chain) now
+  right-clicks into one menu: **F1 - Buy**, **F2 - Sell** when tradeable, **Open option chain
+  (underlying)** when F&O exists, then row-specific actions. A non-tradeable index shows an
   explicit "not tradeable" item instead of a broken action.
+- The **Market watch** tab was removed; it duplicated the Stocks list/cards and had no unique
+  action. The Stocks list and card views keep the full-master search and add/remove flow.
 - `order_target` now carries `underlying` and `has_fno`, so the menu is driven by the instrument
   master rather than per-tab guesses.
 - The **Index** tab now matches Stocks: List/Cards toggle, group selector, filter, add-index search,

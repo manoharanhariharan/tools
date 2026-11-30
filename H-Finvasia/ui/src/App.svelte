@@ -5,7 +5,6 @@
     events,
     type AccountSummaryDto,
     type AppInfo,
-    type InstrumentDto,
     type OrderDefaults,
     type OrderDto,
     type OrderResult,
@@ -23,8 +22,6 @@
   import ThemePicker from "./lib/components/ThemePicker.svelte";
   import { loadTheme } from "./lib/theme";
   import AccountStrip from "./lib/features/account/AccountStrip.svelte";
-  import MarketWatch from "./lib/features/market/MarketWatch.svelte";
-  import SnapQuote from "./lib/features/market/SnapQuote.svelte";
   import OptionChain from "./lib/features/chain/OptionChain.svelte";
   import IndexWatch from "./lib/features/indices/IndexWatch.svelte";
   import Stocks from "./lib/features/stocks/Stocks.svelte";
@@ -33,13 +30,12 @@
   import { orderNotification } from "./lib/features/orders/notify";
   import { normaliseBlankChainTabs } from "./lib/features/chain/chainTabs";
 
-  type Page = "index" | "stocks" | "chain" | "market" | "settings";
+  type Page = "index" | "stocks" | "chain" | "settings";
 
   const table = new QuoteTable();
 
   let page = $state<Page>("index");
   let rows = $state<QuoteRow[]>([]);
-  let quoteMap = $state<Map<string, QuoteDto>>(new Map());
   let status = $state<StatusDto | null>(null);
   let info = $state<AppInfo | null>(null);
   let session = $state<SessionInfo | null>(null);
@@ -48,8 +44,6 @@
   let sessionStale = $state(false);
   let positions = $state<PositionDto[]>([]);
   let liveQuotes = $state<Map<string, QuoteDto>>(new Map());
-  let selected = $state<string | null>(null);
-  let instrumentMeta = $state<InstrumentDto | null>(null);
   let notice = $state<string | null>(null);
   let busy = $state(false);
   let orderToast = $state<{ text: string; tone: "ok" | "error" | "warn" } | null>(null);
@@ -126,7 +120,6 @@
   let accent = $state(initialTheme.accent);
   let showTheme = $state(false);
 
-  const selectedQuote = $derived(selected ? (quoteMap.get(selected) ?? null) : null);
   const watchedKeys = $derived(rows.map((row) => row.key));
   const liveAccount = $derived(liveTotals(positions, liveQuotes));
   const displaySummary = $derived(
@@ -144,16 +137,6 @@
 
   function syncRows() {
     rows = table.rows();
-    if (!selected && rows.length > 0) selected = rows[0].key;
-  }
-
-  function rememberQuotes(list: QuoteDto[]) {
-    if (list.length === 0) return;
-    const next = new Map(quoteMap);
-    for (const quote of list) next.set(quote.key, quote);
-    const keep = new Set(table.keys());
-    for (const key of [...next.keys()]) if (!keep.has(key)) next.delete(key);
-    quoteMap = next;
   }
 
   async function hydrate() {
@@ -164,7 +147,6 @@
     ]);
     table.setKeys(keys, quotes);
     syncRows();
-    rememberQuotes(quotes);
     status = current;
   }
 
@@ -213,7 +195,6 @@
         notice = `Watch limit reached - ${plan.rejected.length} instrument(s) not added (max 100).`;
       }
       await hydrate();
-      selected = key;
     } catch (error) {
       notice = String(error);
     }
@@ -223,21 +204,6 @@
     notice = null;
     try {
       await api.watchRemove(key);
-      if (selected === key) selected = null;
-      if (activeKey === key) {
-        activeKey = null;
-      }
-      await hydrate();
-    } catch (error) {
-      notice = String(error);
-    }
-  }
-
-  async function removeInstrumentEverywhere(key: string) {
-    notice = null;
-    try {
-      await api.removeEverywhere(key);
-      if (selected === key) selected = null;
       if (activeKey === key) {
         activeKey = null;
       }
@@ -363,27 +329,6 @@
     if (activeChainId === id) activeChainId = next.id;
   }
 
-  // Metadata for the selected scrip; cancelled if the selection changes.
-  $effect(() => {
-    const key = selected;
-    if (!key) {
-      instrumentMeta = null;
-      return;
-    }
-    let cancelled = false;
-    api
-      .instrument(key)
-      .then((meta) => {
-        if (!cancelled) instrumentMeta = meta;
-      })
-      .catch(() => {
-        if (!cancelled) instrumentMeta = null;
-      });
-    return () => {
-      cancelled = true;
-    };
-  });
-
   // Refresh the account strip when the feed first becomes connected, but never
   // on a timer: the broker is polled only when something actually changed.
   let wasConnected = false;
@@ -415,7 +360,6 @@
             events.onDelta((delta) => {
               table.upsert(delta.quotes);
               syncRows();
-              rememberQuotes(delta.quotes);
               if (delta.quotes.length > 0) {
                 const next = new Map(liveQuotes);
                 for (const quote of delta.quotes) next.set(quote.key, quote);
@@ -429,7 +373,6 @@
             events.onWatch((payload) => {
               table.setKeys(payload.keys, payload.quotes);
               syncRows();
-              rememberQuotes(payload.quotes);
             }),
         ],
         [
@@ -605,15 +548,6 @@
       </div>
     {/each}
     <button
-      class="ws-tab intent-market"
-      class:active={page === "market"}
-      aria-selected={page === "market"}
-      role="tab"
-      onclick={() => go("market")}
-    >
-      <span class="tab-icon" aria-hidden="true">◉</span>Market watch
-    </button>
-    <button
       class="ws-tab intent-settings"
       class:active={page === "settings"}
       aria-selected={page === "settings"}
@@ -650,22 +584,6 @@
         onsell={(key) => void openOrder(key, "S")}
         onactive={rememberActive}
       />
-    {:else if page === "market"}
-      <div class="ws-split">
-        <MarketWatch
-          {rows}
-          {selected}
-          watched={watchedKeys}
-          onadd={addInstrument}
-          onselect={(key) => (selected = key)}
-          onremove={removeInstrumentEverywhere}
-          onchain={openChain}
-          onbuy={(key) => void openOrder(key, "B")}
-          onsell={(key) => void openOrder(key, "S")}
-          onactive={rememberActive}
-        />
-        <SnapQuote quote={selectedQuote} instrument={instrumentMeta} onremove={removeInstrument} />
-      </div>
     {:else if page === "settings"}
       <Settings
         {status}
