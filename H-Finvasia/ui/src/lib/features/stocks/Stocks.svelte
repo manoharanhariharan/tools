@@ -702,7 +702,7 @@
       onchain={onchain}
       extras={[
         {
-          label: "Remove from group",
+          label: "Remove",
           action: () => onremove(menu!.row.key),
         },
       ]}

@@ -704,7 +704,7 @@
     {onchain}
     extras={[
       {
-        label: `Remove from ${rowMenu.group}`,
+        label: "Remove",
         action: () => void removeInstrument(rowMenu!.group, rowMenu!.row),
       },
     ]}

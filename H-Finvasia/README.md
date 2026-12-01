@@ -181,7 +181,7 @@ on this machine and applied before the next first paint.
    immediately - no reconnect, no manual refresh.
 4. **Right-click any instrument row** (Index, Stocks, instrument search, option chain)
    for the same actions everywhere: **F1 - Buy**, **F2 - Sell** when the instrument is tradeable, and
-   **Open option chain (UNDERLYING)** when its underlying has derivatives. Row-specific actions such as
+   **Option Chain** when its underlying has derivatives. Row-specific actions such as
    remove-from-group or add-to-card are appended below. Choosing the chain switches to the Option chain
    tab, selects that underlying's nearest
    expiry, and loads the chain centred on the watched spot (or the entered ATM).

@@ -34,7 +34,7 @@ export function instrumentMenuItems(
     if (target.has_fno && target.underlying) {
       const underlying = target.underlying;
       list.push({
-        label: `Open option chain (${underlying})`,
+        label: "Option Chain",
         action: () => handlers.onchain(underlying),
       });
     }

@@ -1349,9 +1349,9 @@ refreshed and hit `Limits`/`PositionBook` on every probe run. `positions_load`, 
 ### Phase 2w - unified instrument menu, index workspace and resizable books (implemented)
 
 - Every instrument row (Index, Stocks list, Stocks cards, instrument search, option chain) now
-  right-clicks into one menu: **F1 - Buy**, **F2 - Sell** when tradeable, **Open option chain
-  (underlying)** when F&O exists, then row-specific actions. A non-tradeable index shows an
-  explicit "not tradeable" item instead of a broken action.
+  right-clicks into one menu: **F1 - Buy**, **F2 - Sell** when tradeable, **Option Chain**
+  when F&O exists, then row-specific actions (`Remove`, `Add`, or `Add to card`). A non-tradeable
+  index shows an explicit "not tradeable" item instead of a broken action.
 - The **Market watch** tab was removed; it duplicated the Stocks list/cards and had no unique
   action. The Stocks list and card views keep the full-master search and add/remove flow.
 - `order_target` now carries `underlying` and `has_fno`, so the menu is driven by the instrument

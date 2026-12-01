@@ -35,7 +35,7 @@ describe("instrument menu", () => {
     expect(labels).toEqual([
       "F1 — Buy RELIANCE-EQ",
       "F2 — Sell RELIANCE-EQ",
-      "Open option chain (RELIANCE)",
+      "Option Chain",
       "Remove from watch",
     ]);
   });
@@ -58,7 +58,7 @@ describe("instrument menu", () => {
     );
     expect(items.map((item) => item.label)).toEqual([
       "NIFTY 50 is not tradeable",
-      "Open option chain (NIFTY)",
+      "Option Chain",
     ]);
   });
 

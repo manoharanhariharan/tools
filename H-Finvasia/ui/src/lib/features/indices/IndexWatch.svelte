@@ -456,7 +456,7 @@
       {onchain}
       extras={[
         {
-          label: activeKeys.has(menu.row.key) ? "Remove from group" : "Add to group",
+          label: activeKeys.has(menu.row.key) ? "Remove" : "Add",
           action: () => void toggleIndex(menu!.row.key),
         },
       ]}
