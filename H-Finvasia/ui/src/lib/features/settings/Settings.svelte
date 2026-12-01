@@ -113,8 +113,9 @@
     </div>
     <p class="hint">
       Underlyings are routed through <code>SCRIP.fragmentGroup</code> and
-      <code>FRAGMENT_MAP</code>. Kite-mapped fragments fall back to this default until the Kite
-      provider is connected.
+      <code>FRAGMENT_MAP</code>. Kite-mapped instruments stream from Kite when its session is
+      accepted; otherwise they use this default broker. Existing subscriptions keep their route
+      until the next reload.
     </p>
     {#if routingError}
       <p class="hint down">{routingError}</p>

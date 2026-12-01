@@ -1,7 +1,14 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import Badge from "../../components/Badge.svelte";
-  import { api, type AppInfo, type KiteBootstrapDto, type SessionInfo, type StatusDto } from "../../api";
+  import {
+    api,
+    events,
+    type AppInfo,
+    type KiteStatusDto,
+    type SessionInfo,
+    type StatusDto,
+  } from "../../api";
 
   interface Props {
     status: StatusDto | null;
@@ -12,22 +19,67 @@
   }
   let { status, info, session, busy, onlive }: Props = $props();
 
-  let kite = $state<KiteBootstrapDto | null>(null);
+  let kite = $state<KiteStatusDto | null>(null);
+  let kiteBusy = $state(false);
+  let kiteError = $state<string | null>(null);
+
+  async function loadKite() {
+    try {
+      kite = await api.kiteStatus();
+      kiteError = null;
+    } catch (error) {
+      kiteError = String(error);
+    }
+  }
+
+  async function reloadKite() {
+    kiteBusy = true;
+    kiteError = null;
+    try {
+      kite = await api.kiteReload();
+    } catch (error) {
+      kiteError = String(error);
+    } finally {
+      kiteBusy = false;
+    }
+  }
 
   onMount(() => {
-    void api
-      .kiteBootstrap()
-      .then((value) => {
-        kite = value;
+    void loadKite();
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void events
+      .onKiteStatus((next) => {
+        if (!disposed) kite = next;
       })
-      .catch(() => {
-        kite = null;
+      .then((off) => {
+        if (disposed) off();
+        else {
+          unlisten = off;
+        }
       });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   });
 
   const connected = $derived(status?.connected ?? false);
   const sessionReady = $derived(
     session !== null && (session.has_stored_token || session.has_credentials),
+  );
+
+  const kiteTone = $derived(
+    kite?.ready ? "ok" : kite?.session_state === "rejected" ? "err" : "warn",
+  );
+  const kiteLabel = $derived(
+    kite === null
+      ? "checking?"
+      : kite.connected
+        ? "connected"
+        : kite.ready
+          ? "ready"
+          : kite.session_state,
   );
 
   const sourceLabel = $derived(
@@ -94,20 +146,41 @@
   </div>
 
   <div class="section">
-    <h3>Kite feed (prepared)</h3>
+    <h3>Kite feed</h3>
     <div class="row" style="margin-bottom: 10px">
-      <Badge
-        label={kite?.status ?? "checking?"}
-        tone={kite?.configured ? "ok" : kite?.enabled ? "warn" : "neutral"}
-        dot
-      />
+      <Badge label={kiteLabel} tone={kiteTone} dot />
       <Badge label={kite?.ws_host ?? "wss://ws.zerodha.com/"} />
-      <Badge label={`overflow ${kite?.secondary_capacity?.toLocaleString() ?? 0}`} />
+      <Badge label={`${kite?.instruments?.toLocaleString() ?? 0} mapped`} />
+      <Badge label={`${kite?.subscribed ?? 0} subscribed`} />
+      <Badge label={`user ${kite?.user_id ?? "?"}`} />
     </div>
-    <p class="hint">{kite?.note ?? "Reading the persisted Kite session keys."}</p>
+    <dl class="kv" style="margin-bottom: 10px">
+      <dt>Session</dt>
+      <dd>{kite?.session_state ?? "checking"}</dd>
+      <dt>Socket</dt>
+      <dd>{kite?.connected ? "connected" : "not connected"}</dd>
+      <dt>Secondary capacity</dt>
+      <dd>{kite?.secondary_capacity?.toLocaleString() ?? 0}</dd>
+    </dl>
+    <p class="hint">{kite?.message ?? "Reading the persisted Kite session keys."}</p>
+    {#if kite?.last_error}
+      <p class="hint down" style="word-break: break-word">{kite.last_error}</p>
+    {/if}
+    {#if kiteError}
+      <p class="hint down" style="word-break: break-word">{kiteError}</p>
+    {/if}
+    <div class="row" style="margin-top: 10px">
+      <button disabled={kiteBusy} onclick={reloadKite}>
+        {kiteBusy ? "Checking?" : "Reload Kite session"}
+      </button>
+    </div>
     <p class="hint">
-      This is groundwork only: no Kite broker or websocket connection is opened. When enabled, the
-      plan is to keep Shoonya as the primary feed and route overflow instruments to Kite.
+      The app adopts the web session already persisted in
+      <code>STOCK.CONFIGS_GLOBAL.LATEST_KITE_ENC_KEY</code>; it never logs in on its own. When the
+      session is accepted, Kite-mapped fragments stream from Kite and everything else stays on
+      Shoonya. If the session is rejected, those instruments use the default broker and the status
+      bar shows <code>broker fallback</code>. Refresh the token externally, click reload, then
+      <strong>Connect live</strong> so the running socket adopts the new session.
     </p>
   </div>
 

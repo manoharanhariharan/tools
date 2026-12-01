@@ -218,7 +218,7 @@ pub async fn persisted_token() -> Option<(String, Option<String>)> {
 }
 
 /// Read a few `CONFIGS_GLOBAL` values without writing anything. Used by the
-/// Kite feed bootstrap to detect `LATEST_KITE_ENC_KEY` / `KITE_USERID`.
+/// Kite provider to load `LATEST_KITE_ENC_KEY` / `KITE_USERID`.
 pub async fn config_values(keys: &[&str]) -> std::collections::HashMap<String, String> {
     use bson::doc;
     use mongodb::Client;

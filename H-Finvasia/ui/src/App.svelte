@@ -5,6 +5,7 @@
     events,
     type AccountSummaryDto,
     type AppInfo,
+    type KiteStatusDto,
     type OrderDefaults,
     type OrderDto,
     type OrderResult,
@@ -43,6 +44,8 @@
   let summaryLoading = $state(false);
   let sessionStale = $state(false);
   let routeWarning = $state<string | null>(null);
+  let kiteStatus = $state<KiteStatusDto | null>(null);
+  let lastKiteError = "";
   let positions = $state<PositionDto[]>([]);
   let liveQuotes = $state<Map<string, QuoteDto>>(new Map());
   let notice = $state<string | null>(null);
@@ -443,6 +446,30 @@
               showOrderToast(routeWarning, "warn");
             }),
         ],
+        [
+          "kite:status",
+          () =>
+            events.onKiteStatus((next) => {
+              if (disposed) return;
+              kiteStatus = next;
+              if (next.connected) {
+                lastKiteError = "";
+                if (routeWarning?.startsWith("Kite feed:")) routeWarning = null;
+              }
+            }),
+        ],
+        [
+          "kite:error",
+          () =>
+            events.onKiteError((message) => {
+              if (disposed || !message || message === lastKiteError) return;
+              lastKiteError = message;
+              showOrderToast(`Kite feed: ${message}`, "warn");
+              if (/session|rejected|enctoken/i.test(message)) {
+                routeWarning = `Kite feed: ${message}`;
+              }
+            }),
+        ],
       ];
 
       for (const [name, subscribe] of subscriptions) {
@@ -477,6 +504,8 @@
         await subscribeAll();
         const appInfo = await api.appInfo();
         if (!disposed) info = appInfo;
+        const kiteInfo = await api.kiteStatus().catch(() => null);
+        if (!disposed && kiteInfo) kiteStatus = kiteInfo;
         const defaults = await api.orderDefaultsGet();
         if (!disposed) orderDefaults = defaults;
         const sessionInfo = await api.sessionInfo();
@@ -633,7 +662,7 @@
 
   <BottomDock onnotify={showOrderToast} />
 
-  <StatusBar {status} {routeWarning} />
+  <StatusBar {status} {routeWarning} kite={kiteStatus} />
 
   {#if orderToast}
     <div class="order-toast {orderToast.tone}" role="status" aria-live="polite">

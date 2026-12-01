@@ -67,6 +67,13 @@ pub struct AppState {
     broker_settings: Mutex<fragment::BrokerSettings>,
     /// Per-key fallback messages already emitted to the UI.
     route_fallbacks: Mutex<BTreeMap<String, String>>,
+    /// Kite session, instrument-token map and live-provider status.
+    kite: Mutex<kite::KiteRuntime>,
+    /// Serialises the one-time Kite readiness check.
+    kite_init: tokio::sync::Mutex<()>,
+    /// Commands to the running Kite ticker (subscribe/unsubscribe/shutdown).
+    kite_cmd: Mutex<Option<mpsc::UnboundedSender<fv_feed::kite::KiteFeedCommand>>>,
+    kite_producer: Mutex<Option<JoinHandle<()>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -246,30 +253,66 @@ fn remove_everywhere(
     Ok(plan)
 }
 
-/// Push a watch-list change to the open live socket, so a newly added
+/// Push a watch-list change to the open live sockets, so a newly added
 /// instrument starts ticking immediately instead of waiting for a reconnect.
+///
+/// Kite-routed keys go to the Kite ticker; everything else goes to Shoonya.
+/// Unsubscribes are mirrored to both sockets so a route change can never leave a
+/// stale subscription behind.
 ///
 /// No-op when no live session is running (replay/idle).
 fn forward_plan_to_live(state: &Arc<AppState>, plan: &PlanDto) {
-    let Some(sender) = state.feed_cmd.lock().unwrap().clone() else {
+    let shoonya = state.feed_cmd.lock().unwrap().clone();
+    let kite = state.kite_cmd.lock().unwrap().clone();
+    if shoonya.is_none() && kite.is_none() {
         return;
-    };
-
-    let to_keys = |wire: &[String]| -> Vec<SymbolKey> {
-        wire.iter()
-            .filter_map(|k| SymbolKey::parse(k).ok())
-            .collect()
-    };
-
-    if !plan.subscribe.is_empty() {
-        let _ = sender.send(fv_feed::ws::FeedCommand::Subscribe(to_keys(
-            &plan.subscribe,
-        )));
     }
-    if !plan.unsubscribe.is_empty() {
-        let _ = sender.send(fv_feed::ws::FeedCommand::Unsubscribe(to_keys(
-            &plan.unsubscribe,
-        )));
+
+    let mut shoonya_subscribe: Vec<SymbolKey> = Vec::new();
+    let mut kite_subscribe: Vec<u64> = Vec::new();
+    for wire in &plan.subscribe {
+        let Ok(key) = SymbolKey::parse(wire) else {
+            continue;
+        };
+        if kite.is_some() && route_is_kite(state, wire) {
+            if let Some(token) = kite::resolve_token(state, &key) {
+                kite_subscribe.push(token);
+                continue;
+            }
+        }
+        shoonya_subscribe.push(key);
+    }
+
+    let mut shoonya_unsubscribe: Vec<SymbolKey> = Vec::new();
+    let mut kite_unsubscribe: Vec<u64> = Vec::new();
+    for wire in &plan.unsubscribe {
+        let Ok(key) = SymbolKey::parse(wire) else {
+            continue;
+        };
+        if let Some(token) = kite::resolve_token(state, &key) {
+            kite_unsubscribe.push(token);
+        }
+        shoonya_unsubscribe.push(key);
+    }
+
+    if let Some(sender) = shoonya {
+        if !shoonya_subscribe.is_empty() {
+            let _ = sender.send(fv_feed::ws::FeedCommand::Subscribe(shoonya_subscribe));
+        }
+        if !shoonya_unsubscribe.is_empty() {
+            let _ = sender.send(fv_feed::ws::FeedCommand::Unsubscribe(shoonya_unsubscribe));
+        }
+    }
+    if let Some(sender) = kite {
+        kite::note_tokens(state, &kite_subscribe, &kite_unsubscribe);
+        if !kite_subscribe.is_empty() {
+            let _ = sender.send(fv_feed::kite::KiteFeedCommand::Subscribe(kite_subscribe));
+        }
+        if !kite_unsubscribe.is_empty() {
+            let _ = sender.send(fv_feed::kite::KiteFeedCommand::Unsubscribe(
+                kite_unsubscribe,
+            ));
+        }
     }
 }
 
@@ -287,6 +330,7 @@ fn stop_feed_impl(state: &Arc<AppState>) {
     if let Some(cmd) = state.feed_cmd.lock().unwrap().take() {
         let _ = cmd.send(fv_feed::ws::FeedCommand::Shutdown);
     }
+    kite::stop(state);
     let mut market = state.market.lock().unwrap();
     market.set_source(SourceKind::Idle);
     market.clear_error();
@@ -378,11 +422,36 @@ async fn session_info() -> session::SessionInfo {
     session::peek().await
 }
 
-/// Prepared Kite feed status. Read-only: this command never opens a broker
-/// socket or returns the enctoken.
+/// Live Kite provider status. Read-only: never returns the enctoken.
 #[tauri::command]
-async fn kite_bootstrap() -> kite::KiteBootstrapDto {
-    kite::bootstrap().await
+fn kite_status(state: State<'_, Arc<AppState>>) -> kite::KiteStatusDto {
+    kite::status(state.inner())
+}
+
+/// Re-read the persisted Kite session (after an external refresh) and re-probe.
+/// Existing subscriptions stay on their current socket until the next connect.
+#[tauri::command]
+async fn kite_reload(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<kite::KiteStatusDto, String> {
+    {
+        let mut runtime = state.kite.lock().unwrap();
+        runtime.initialized = false;
+        runtime.ready = false;
+        runtime.session_state = kite::SessionState::Checking;
+        runtime.message = "Re-checking the persisted Kite session...".to_string();
+    }
+    let ready = kite::ensure_ready(state.inner()).await;
+    state.route_fallbacks.lock().unwrap().clear();
+    let keys = state.market.lock().unwrap().market_watch_keys();
+    for key in keys {
+        resolve_and_note_route(&app, state.inner(), &key.as_wire());
+    }
+    let status = kite::status(state.inner());
+    let _ = app.emit("kite:status", status.clone());
+    let _ = app.emit("fragment:ready", ready);
+    Ok(status)
 }
 
 #[tauri::command]
@@ -617,35 +686,122 @@ fn watch_file(app: &AppHandle) -> std::path::PathBuf {
     groups::watch_path(&config_dir(app))
 }
 
-/// Kite is prepared but does not have a live provider yet. Until that provider
-/// exists, a Kite-mapped fragment must fall back to the default broker.
-fn kite_provider_available() -> bool {
-    false
-}
-
+/// Resolve one key's intended broker and whether the Kite provider can serve it.
+///
+/// Kite availability requires three things, not just a configured session: the
+/// stored session must still open a ticker socket, the instrument map must be
+/// loaded, and the specific instrument must have a Kite token. A missing token
+/// therefore falls back exactly like a missing broker.
 fn resolve_route_only(state: &Arc<AppState>, key: &str) -> Option<fragment::RouteResolution> {
-    let underlying = {
+    let parsed = SymbolKey::parse(key).ok()?;
+    let instrument = {
         let market = state.market.lock().unwrap();
-        let instrument = market.instrument(key)?;
-        instrument
-            .underlying
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or(instrument.trading_symbol)
+        market.master()?.get(&parsed)?.clone()
     };
+    let underlying = instrument
+        .underlying
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| instrument.trading_symbol.clone());
+
     let default_broker = state.broker_settings.lock().unwrap().default_broker.clone();
     let map = state.fragments.lock().unwrap().clone();
+    let kite_ready = kite::available(state)
+        && state
+            .kite
+            .lock()
+            .unwrap()
+            .map
+            .as_ref()
+            .map(|map| map.resolve(&instrument).is_some())
+            .unwrap_or(false);
+
     Some(map.resolve(
         &underlying,
         &default_broker,
         fragment::BrokerAvailability {
             shoonya: true,
-            kite: kite_provider_available(),
+            kite: kite_ready,
         },
     ))
 }
 
+/// The fragment map loads in a background task. A live connect must not
+/// partition keys before that finishes, otherwise every key looks unmapped and
+/// the session is connected on the wrong broker until the next reload.
+async fn wait_for_fragments(state: &Arc<AppState>) {
+    for _ in 0..100 {
+        if state.fragments.lock().unwrap().is_loaded() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tracing::warn!("fragment map still unavailable; live connect will use the default broker");
+}
+
+/// Routing also needs the instrument master (underlying/expiry/strike). The
+/// master loads from Mongo in the background; a live connect must wait for it
+/// rather than treating every key as unmapped.
+async fn wait_for_master(state: &Arc<AppState>) {
+    for _ in 0..200 {
+        if state.market.lock().unwrap().master_loaded() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tracing::warn!("instrument master still unavailable; live connect will use the default broker");
+}
+
+/// True when a key should be served by Kite right now.
+fn route_is_kite(state: &Arc<AppState>, key: &str) -> bool {
+    resolve_route_only(state, key)
+        .map(|route| route.effective_broker == "kite")
+        .unwrap_or(false)
+}
+
+/// True when any key *would* use Kite if the provider were available. Used to
+/// decide whether Connect live should wait for the Kite readiness probe.
+fn keys_may_use_kite(state: &Arc<AppState>, keys: &[SymbolKey]) -> bool {
+    let default_broker = state.broker_settings.lock().unwrap().default_broker.clone();
+    if fragment::normalize_broker(&default_broker) == "kite" {
+        return true;
+    }
+    let map = state.fragments.lock().unwrap().clone();
+    for key in keys {
+        let instrument = {
+            let market = state.market.lock().unwrap();
+            market.master().and_then(|master| master.get(key)).cloned()
+        };
+        let Some(instrument) = instrument else {
+            continue;
+        };
+        let underlying = instrument
+            .underlying
+            .clone()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| instrument.trading_symbol.clone());
+        let route = map.resolve(
+            &underlying,
+            &default_broker,
+            fragment::BrokerAvailability {
+                shoonya: true,
+                kite: true,
+            },
+        );
+        if route.effective_broker == "kite" {
+            return true;
+        }
+    }
+    false
+}
+
 /// Resolve a newly loaded instrument and emit one fallback notice per key.
 fn resolve_and_note_route(app: &AppHandle, state: &Arc<AppState>, key: &str) {
+    // Wait for the one-time Kite readiness check; otherwise every key would
+    // look like a fallback for the second before the provider is known.
+    if !state.kite.lock().unwrap().initialized {
+        return;
+    }
     let Some(route) = resolve_route_only(state, key) else {
         return;
     };
@@ -1740,6 +1896,36 @@ async fn begin_live(
             union
         }
     };
+
+    // Resolve the Kite session/map before routing so the first connect already
+    // sends Kite-mapped keys to the right socket. If the session is missing or
+    // rejected, everything falls back to Shoonya as before.
+    wait_for_fragments(&state).await;
+    wait_for_master(&state).await;
+    let needs_kite = keys_may_use_kite(&state, &keys);
+    let kite_ready = if needs_kite {
+        kite::ensure_ready(&state).await
+    } else {
+        kite::available(&state)
+    };
+
+    let mut shoonya_keys: Vec<SymbolKey> = Vec::new();
+    let mut kite_keys: Vec<SymbolKey> = Vec::new();
+    for key in keys {
+        if kite_ready && route_is_kite(&state, &key.as_wire()) {
+            kite_keys.push(key);
+        } else {
+            shoonya_keys.push(key);
+        }
+    }
+    tracing::info!(
+        shoonya = shoonya_keys.len(),
+        kite = kite_keys.len(),
+        kite_ready,
+        "live subscriptions partitioned by broker"
+    );
+
+    kite::stop(&state);
     let cfg = fv_feed::ws::WsConfig::new(&resolved.uid, &resolved.actid, &resolved.token);
     *state.session.lock().unwrap() = Some(resolved.clone());
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<fv_feed::ws::FeedCommand>();
@@ -1753,7 +1939,7 @@ async fn begin_live(
     tauri::async_runtime::spawn(async move {
         let result = fv_feed::ws::run_forever(
             cfg,
-            keys,
+            shoonya_keys,
             move |frame| {
                 let _ = tx.send(frame);
             },
@@ -1774,14 +1960,22 @@ async fn begin_live(
         let _ = handle.emit("feed:changed", "idle");
     });
 
+    if kite_ready {
+        match kite::start_provider(&state, &app, &kite_keys) {
+            Ok(count) => tracing::info!(subscribed = count, "Kite provider started"),
+            Err(error) => tracing::warn!(error = %error, "Kite provider could not start"),
+        }
+    }
+
     let watched = {
         let mut market = state.market.lock().unwrap();
         market.set_source(SourceKind::Live);
-        // Real connectivity is reported by the feed task via FeedState.
+        // Real connectivity is reported by the feed tasks via their state events.
         market.set_connected(false);
         market.clear_error();
         market.watched()
     };
+    let _ = app.emit("kite:status", kite::status(&state));
     let _ = app.emit("feed:changed", "live");
     Ok(watched)
 }
@@ -2132,6 +2326,10 @@ fn main() {
         fragments: Mutex::new(fragment::FragmentMap::default()),
         broker_settings: Mutex::new(fragment::BrokerSettings::default()),
         route_fallbacks: Mutex::new(BTreeMap::new()),
+        kite: Mutex::new(kite::KiteRuntime::default()),
+        kite_init: tokio::sync::Mutex::new(()),
+        kite_cmd: Mutex::new(None),
+        kite_producer: Mutex::new(None),
     });
 
     let rx_slot = Arc::new(Mutex::new(Some(rx)));
@@ -2178,6 +2376,24 @@ fn main() {
                         resolve_and_note_route(&fragment_handle, &fragment_state, &key);
                     }
                     let _ = fragment_handle.emit("fragment:ready", loaded);
+                });
+            }
+
+            // Load the Kite session + instrument map once in the background so
+            // routing/status are accurate even when the user never opens a live
+            // socket. `begin_live` awaits the same gate before partitioning.
+            {
+                let kite_state = setup_state.clone();
+                let kite_handle = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    let ready = kite::ensure_ready(&kite_state).await;
+                    kite_state.route_fallbacks.lock().unwrap().clear();
+                    let _ = kite_handle.emit("kite:status", kite::status(&kite_state));
+                    let keys = kite_state.market.lock().unwrap().market_watch_keys();
+                    for key in keys {
+                        resolve_and_note_route(&kite_handle, &kite_state, &key.as_wire());
+                    }
+                    let _ = kite_handle.emit("fragment:ready", ready);
                 });
             }
 
@@ -2317,7 +2533,8 @@ fn main() {
             start_replay,
             start_live,
             session_info,
-            kite_bootstrap,
+            kite_status,
+            kite_reload,
             broker_settings_get,
             broker_settings_set,
             fragment_status,

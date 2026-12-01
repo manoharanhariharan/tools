@@ -280,16 +280,31 @@ Rules:
   previous summary/positions on an auth rejection and at the IST midnight rollover, and shows a
   Connect live action beside the logged-in badge.
 
-### 5.1b Kite feed groundwork (not connected)
+### 5.1b Kite market-data provider (live)
 
-`fv-feed::kite` mirrors the web ticker shape used by the sibling `kite-client`: root
-`wss://ws.zerodha.com/`, URL parameters `api_key=kitefront`, `user_id`, percent-encoded `enctoken`,
-millisecond `uid`, `user-agent=kite3-web`, `version=3.0.0`, plus `X-Kite-Version: 3`. It also provides
-`subscribe_frame`, `mode_full_frame` and `split_for_providers` (primary keeps its budget, overflow is
-returned for the secondary provider). `kite_bootstrap` reads `LATEST_KITE_ENC_KEY`,
-`LATEST_KITE_SESSION_KEY` and `KITE_USERID` from `CONFIGS_GLOBAL` and reports readiness only; it never
-opens a socket and never returns the token. `FV_KITE_FEED=1` marks the provider enabled for the
-future dual-feed wiring.
+`fv-feed::kite` implements the Kite web ticker end to end:
+
+- root `wss://ws.zerodha.com/`, URL parameters `api_key=kitefront`, `user_id`, percent-encoded
+  `enctoken`, millisecond `uid`, `user-agent=kite3-web`, `version=3.0.0`, headers
+  `X-Kite-Version: 3` and `User-Agent`;
+- JSON control frames `subscribe`, `unsubscribe` and nested-array `mode: ["full", [tokens]]`,
+  chunked at 500 tokens;
+- the binary tick decoder (8-byte LTP, 28/32-byte index quote, 44-byte full, 184-byte full + depth),
+  with the segment-specific price divisor and OI/depth fields;
+- `run_forever` with backoff, full-resubscribe after reconnect, live subscribe/unsubscribe commands
+  and a 45 s idle timeout;
+- `probe` to verify a stored session before routing any instrument to Kite.
+
+`src-tauri/src/kite.rs` loads `CONFIGS_GLOBAL.LATEST_KITE_ENC_KEY` and the user id from
+`KITE_USERID` / `kite-cred.json`, then builds a cross-broker instrument map from `STOCK.INSTRUMENT`.
+The map is keyed by exact trading symbol first (BSE derivatives carry an internal underlying code)
+and by economic identity second (`exchange + underlying + expiry + strike + CE/PE`, or
+`exchange + underlying + expiry` for futures). Kite ticks are translated into the existing
+`fv_feed::Frame` shape, keyed by the Shoonya identity, so the quote book, coalescer and delta stream
+are unchanged. Kite never logs in on its own: a missing/rejected `enctoken` is reported in Settings
+and the affected keys fall back to the default broker. `FV_KITE_FEED=0` disables the provider.
+`split_for_providers` remains available for future overflow routing; the current global 100-key
+budget is unchanged.
 
 ### 5.1c Fragment routing (implemented)
 
@@ -303,7 +318,10 @@ default broker (from `broker-settings.json`) live in `AppState`. Watch add, Stoc
 card add and option-chain load call `resolve_and_note_route`. A missing/unavailable mapped broker
 falls back to the default broker, then Shoonya; a fallback emits `route:fallback` once per key and the
 status bar shows a `broker fallback` badge. Existing subscriptions are not migrated mid-session.
-`kite_provider_available()` is deliberately false until a Kite live provider exists.
+Kite availability means all three of: the session was accepted by the ticker, the map is loaded, and
+the specific instrument has a Kite token. `begin_live` partitions the subscription set and opens the
+Shoonya and Kite sockets independently; `forward_plan_to_live` routes later add/remove commands by
+the same rule.
 
 ### 5.2 Subscription budget (politeness rule)
 

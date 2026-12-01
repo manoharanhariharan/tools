@@ -199,13 +199,17 @@ export interface ContainerCardDto {
   custom_order: string[];
 }
 
-export interface KiteBootstrapDto {
-  enabled: boolean;
+export interface KiteStatusDto {
   configured: boolean;
+  ready: boolean;
   user_id: string | null;
   ws_host: string;
-  status: string;
-  note: string;
+  session_state: string;
+  message: string;
+  instruments: number;
+  subscribed: number;
+  connected: boolean;
+  last_error: string | null;
   secondary_capacity: number;
 }
 
@@ -353,7 +357,8 @@ export const api = {
     invoke<string[]>("start_replay", { path, hz }),
   startLive: () => invoke<string[]>("start_live"),
   sessionInfo: () => invoke<SessionInfo>("session_info"),
-  kiteBootstrap: () => invoke<KiteBootstrapDto>("kite_bootstrap"),
+  kiteStatus: () => invoke<KiteStatusDto>("kite_status"),
+  kiteReload: () => invoke<KiteStatusDto>("kite_reload"),
   brokerSettingsGet: () => invoke<BrokerSettings>("broker_settings_get"),
   brokerSettingsSet: (settings: BrokerSettings) =>
     invoke<BrokerSettings>("broker_settings_set", { settings }),
@@ -463,4 +468,8 @@ export const events = {
     listen<RouteResolution>("route:fallback", (event) => handler(event.payload)),
   onFragmentReady: (handler: (loaded: boolean) => void) =>
     listen<boolean>("fragment:ready", (event) => handler(event.payload)),
+  onKiteStatus: (handler: (status: KiteStatusDto) => void) =>
+    listen<KiteStatusDto>("kite:status", (event) => handler(event.payload)),
+  onKiteError: (handler: (message: string) => void) =>
+    listen<string>("kite:error", (event) => handler(event.payload)),
 };

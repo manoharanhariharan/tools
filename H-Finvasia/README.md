@@ -214,12 +214,17 @@ also clears itself at the IST midnight rollover and reloads from the new day boo
 `FV_NO_AUTOCONNECT=1` disables startup adoption/login and every broker-backed probe/account/order
 path. Verified against the live venue (NTPC/ACC streaming).
 
-**Kite feed groundwork:** the app can read the sibling `kite-client` session keys
-(`LATEST_KITE_ENC_KEY`, `LATEST_KITE_SESSION_KEY`, `KITE_USERID`) and reports whether a Kite web
-ticker *could* be opened in **Settings -> Diagnostics**. Nothing connects to Kite yet. The prepared
-pieces are the web-ticker URL/header builders, subscribe/full-mode frames, and
-`split_for_providers` (primary keeps its 100-instrument budget, overflow goes to the secondary).
-`FV_KITE_FEED=1` marks the provider enabled; it still does not open a socket.
+**Kite market-data provider:** Kite is a real second feed, not just groundwork. Before a live
+connect the app reads `STOCK.CONFIGS_GLOBAL.LATEST_KITE_ENC_KEY` plus the web user id (`KITE_USERID`,
+the same config key, or `kite-cred.json`), builds a cross-broker instrument-token map from
+`STOCK.INSTRUMENT`, and opens a ticker socket to prove the session is still accepted. Kite binary
+ticks are decoded and fed into the same quote book/delta pipeline as Shoonya, keyed by the
+instrument identity the rest of the terminal already uses. Kite-mapped fragments stream from Kite;
+everything else stays on Shoonya. If the stored `enctoken` is missing or expired, the app reports it
+in **Settings -> Diagnostics**, shows the `broker fallback` badge, and routes those instruments to the
+**default broker**; it never logs in on its own. Refresh the token with the sibling `kite-client`
+login task, click **Reload Kite session**, then **Connect live**. `FV_KITE_FEED=0` disables the
+provider; it is enabled by default.
 
 **Fragment routing:** `SCRIP.fragmentGroup` maps an underlying to a fragment, and `FRAGMENT_MAP`
 optionally maps that fragment to a broker. The map is loaded once at startup. Every load path
@@ -227,7 +232,6 @@ optionally maps that fragment to a broker. The map is loaded once at startup. Ev
 its broker. `fv`/`finvasia` is treated as **shoonya**; `kite`/`zerodha` as **kite**. If the mapped
 broker is unavailable, the app uses the **default broker** from Settings and shows a `broker fallback`
 status badge plus a warning toast. Existing subscriptions keep their route until the next reload.
-Kite-mapped fragments fall back today because the Kite live provider is not connected yet.
 
 ### Operating limits (deliberately gentle on the broker)
 
@@ -235,9 +239,9 @@ Kite-mapped fragments fall back today because the Kite live provider is not conn
 |---|---|
 | Total instruments subscribed at once | **100** (active watch + all group members + option chain combined) |
 | Option-chain legs subscribed | only a +/- strikes window (default +/-10 = 42 legs) per chain tab; all pinned tabs share the 100 budget, and other strikes stay in the local master as metadata |
-| Websocket connections per session | 1, opened at launch when a valid session exists (or via Settings -> Diagnostics -> Connect live) |
+| Websocket connections per session | 1 Shoonya, plus 1 Kite when Kite-routed instruments exist and the stored session is accepted |
 | Automatic broker calls | **one connect at launch** when a valid session exists; the account strip refreshes only on mount, on first connect, or manually - never on a timer |
-| Automatic login | adopts a valid stored/env token; if none validates, performs the fv-client TOTP login and stores the fresh token in `CONFIGS_GLOBAL` |
+| Automatic login | adopts a valid stored/env token; if none validates, performs the fv-client TOTP login and stores the fresh token in `CONFIGS_GLOBAL`. Kite sessions are never created automatically |
 
 | Order type | LMT, MKT (protected limit), SL-L, TSL; one explicit Confirm per ticket; no automatic retry |
 | Account/book calls | positions and order book load only when the bottom dock is opened or refreshed |
@@ -302,8 +306,10 @@ Measured against `STOCK.FINVASIA_SYMBOL` on this machine:
 | `FV_MONGO_DB` | `STOCK` | Database name |
 | `FV_MONGO_MASTER_COLLECTION` | `FINVASIA_SYMBOL` | Master collection |
 | `FV_AUTOSTART_DEMO` | — | `1` starts the bundled replay at launch (kiosk / CI smoke test) |
-| `FV_KITE_FEED` | — | `1` marks the prepared Kite provider enabled; it does not connect yet |
-| `KITE_USERID` | `CONFIGS_GLOBAL.KITE_USERID` | Kite web ticker user id for the prepared overflow feed |
+| `FV_KITE_FEED` | enabled | `0` disables the Kite market-data provider |
+| `KITE_USERID` | env → `CONFIGS_GLOBAL` → `kite-cred.json` | Kite web ticker user id |
+| `KITE_CRED_PATH` | searched upwards and `C:\repo\kite-cred.json` | optional explicit Kite credential file |
+| `FV_KITE_ENCTOKEN` | `LATEST_KITE_ENC_KEY` | explicit enctoken override (tests / rotation) |
 | `RUST_LOG` | `info` plus DEBUG for the desktop crate | `tracing` filter; set `RUST_LOG=info` to quieten broker diagnostics |
 
 **Credentials are never written back** to Mongo or to disk. `report_schoonya` in the existing

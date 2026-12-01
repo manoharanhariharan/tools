@@ -1382,10 +1382,13 @@ refreshed and hit `Limits`/`PositionBook` on every probe run. `positions_load`, 
   reusing the rejected token. Account figures also reset at the IST day boundary.
 - When the session is stale, a **Connect live** button appears next to the logged-in badge and hides
   after a successful reconnect.
-- Kite feed groundwork (no connection): `fv-feed::kite` builds the web ticker URL/headers,
-  subscribe/full-mode frames and `split_for_providers`; `kite_bootstrap` reports whether
-  `LATEST_KITE_ENC_KEY` / `KITE_USERID` are present, without exposing the token. `FV_KITE_FEED=1`
-  only marks the provider enabled.
+- Kite market-data provider (live): `fv-feed::kite` implements the web ticker URL/headers,
+  subscribe/unsubscribe/full-mode frames, the binary tick decoder (LTP, index quote, full, full+depth)
+  and a reconnecting `run_forever`, plus a one-shot `probe`. `src-tauri::kite` loads
+  `LATEST_KITE_ENC_KEY` and the user id, builds a cross-broker `INSTRUMENT` token map, verifies the
+  session, and translates ticks into the shared quote-frame pipeline. Missing/expired sessions fall
+  back to the default broker with a clear diagnostic; the app never logs in to Kite on its own.
+  `FV_KITE_FEED=0` disables the provider.
 
 ### Phase 2x - fragment-aware broker routing (implemented)
 
@@ -1399,8 +1402,22 @@ refreshed and hit `Limits`/`PositionBook` on every probe run. `positions_load`, 
   underlying before subscribing.
 - If the mapped broker is unavailable, the app falls back to the configured default (then Shoonya as
   a safety fallback), emits one warning per key, shows a toast and sets the `broker fallback` status
-  badge. Kite-mapped fragments fall back today because the Kite live provider is not connected yet.
+  badge.
 - Existing subscriptions intentionally keep their current route until the next app reload.
+
+### Phase 2y - Kite live routing (implemented)
+
+- `begin_live` resolves Kite readiness before partitioning the subscription set, then opens the
+  Shoonya and Kite sockets independently. Only instruments whose mapped broker is Kite *and* whose
+  instrument has a Kite token go to Kite.
+- Dynamic watch additions/removals are routed per key: subscribes go to exactly one provider,
+  unsubscribes are mirrored to both so a route change cannot leave a stale subscription.
+- Kite ticks are converted to the existing `Frame` shape and keyed by the Shoonya identity, so the
+  quote book, coalescer, deltas, status counters and UI are unchanged.
+- Diagnostics shows the real session state, accepted/rejected, mapped instruments, live subscription
+  count and socket state, with a **Reload Kite session** action. The status bar shows a `kite` badge
+  when the provider is ready.
+- The provider is enabled by default and disabled with `FV_KITE_FEED=0`.
 
 ---
 

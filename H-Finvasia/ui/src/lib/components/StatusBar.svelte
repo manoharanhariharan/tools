@@ -1,11 +1,12 @@
 <script lang="ts">
-  import type { StatusDto } from "../api";
+  import type { KiteStatusDto, StatusDto } from "../api";
 
   interface Props {
     status: StatusDto | null;
     routeWarning?: string | null;
+    kite?: KiteStatusDto | null;
   }
-  let { status, routeWarning = null }: Props = $props();
+  let { status, routeWarning = null, kite = null }: Props = $props();
 
   const sourceLabel = $derived(
     status ? { idle: "Idle", replay: "Replay", live: "Live" }[status.source] : "...",
@@ -17,6 +18,15 @@
     <strong>{sourceLabel}</strong>
   </span>
   <span>backend <strong>{status?.backend ?? "..."}</strong></span>
+  {#if kite?.ready}
+    <span
+      class:up={kite.connected}
+      class:dim={!kite.connected}
+      title={`Kite ${kite.session_state} - ${kite.subscribed} subscribed`}
+    >
+      <strong>kite</strong> {kite.connected ? "live" : "idle"}
+    </span>
+  {/if}
   <span>instruments <strong>{status?.instruments?.toLocaleString() ?? "0"}</strong></span>
   <span>watching <strong>{status?.watched ?? 0}</strong>/{status?.watch_limit ?? 0}</span>
   <span title="Total instruments subscribed at the broker">
