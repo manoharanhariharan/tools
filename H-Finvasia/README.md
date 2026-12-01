@@ -99,8 +99,8 @@ right-hand control expands it again and the choice is remembered. RPNL and MTM a
 the position snapshot plus live websocket LTPs, so the header moves with the market. The icon-labelled
 top-level tabs are **Index**, **Stocks**, one or more **Option chain** tabs and **Settings**. Pinning
 a chain turns it into its own top-level tab and leaves a fresh Option chain tab for the next
-underlying, so there is no second tab bar. Settings contains Order defaults, Appearance and
-Diagnostics, so there is no hidden More menu. Positions and the order book live in the bottom dock,
+underlying, so there is no second tab bar. Settings contains Order defaults, Appearance, Market data
+routing and Diagnostics, so there is no hidden More menu. Positions and the order book live in the bottom dock,
 keeping the working area uncluttered.
 
 **Stocks** has two layouts. **List** shows the watched stocks in the active group; use the search
@@ -220,6 +220,14 @@ ticker *could* be opened in **Settings -> Diagnostics**. Nothing connects to Kit
 pieces are the web-ticker URL/header builders, subscribe/full-mode frames, and
 `split_for_providers` (primary keeps its 100-instrument budget, overflow goes to the secondary).
 `FV_KITE_FEED=1` marks the provider enabled; it still does not open a socket.
+
+**Fragment routing:** `SCRIP.fragmentGroup` maps an underlying to a fragment, and `FRAGMENT_MAP`
+optionally maps that fragment to a broker. The map is loaded once at startup. Every load path
+(watch add, Stocks/Index card add, option-chain load) resolves the instrument's underlying and picks
+its broker. `fv`/`finvasia` is treated as **shoonya**; `kite`/`zerodha` as **kite**. If the mapped
+broker is unavailable, the app uses the **default broker** from Settings and shows a `broker fallback`
+status badge plus a warning toast. Existing subscriptions keep their route until the next reload.
+Kite-mapped fragments fall back today because the Kite live provider is not connected yet.
 
 ### Operating limits (deliberately gentle on the broker)
 

@@ -209,6 +209,29 @@ export interface KiteBootstrapDto {
   secondary_capacity: number;
 }
 
+export interface BrokerSettings {
+  default_broker: string;
+}
+
+export interface FragmentStatusDto {
+  loaded: boolean;
+  underlyings: number;
+  fragments: number;
+  brokers: string[];
+  loaded_at_ms: number | null;
+  error: string | null;
+  default_broker: string;
+}
+
+export interface RouteResolution {
+  underlying: string;
+  fragment_group: number | null;
+  mapped_broker: string | null;
+  effective_broker: string;
+  fallback: boolean;
+  message: string | null;
+}
+
 export interface OrderTargetDto {
   key: string;
   trading_symbol: string;
@@ -331,6 +354,11 @@ export const api = {
   startLive: () => invoke<string[]>("start_live"),
   sessionInfo: () => invoke<SessionInfo>("session_info"),
   kiteBootstrap: () => invoke<KiteBootstrapDto>("kite_bootstrap"),
+  brokerSettingsGet: () => invoke<BrokerSettings>("broker_settings_get"),
+  brokerSettingsSet: (settings: BrokerSettings) =>
+    invoke<BrokerSettings>("broker_settings_set", { settings }),
+  fragmentStatus: () => invoke<FragmentStatusDto>("fragment_status"),
+  routeFor: (key: string) => invoke<RouteResolution | null>("route_for", { key }),
   chainUnderlyings: (query = "", limit = 40) =>
     invoke<string[]>("chain_underlyings", { query, limit }),
   chainExpiries: (underlying: string) => invoke<string[]>("chain_expiries", { underlying }),
@@ -431,4 +459,8 @@ export const events = {
     listen<null>("master:ready", () => handler()),
   onOrdersChanged: (handler: (orderNo: string) => void) =>
     listen<string>("orders:changed", (event) => handler(event.payload)),
+  onRouteFallback: (handler: (route: RouteResolution) => void) =>
+    listen<RouteResolution>("route:fallback", (event) => handler(event.payload)),
+  onFragmentReady: (handler: (loaded: boolean) => void) =>
+    listen<boolean>("fragment:ready", (event) => handler(event.payload)),
 };

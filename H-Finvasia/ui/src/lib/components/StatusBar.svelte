@@ -3,8 +3,9 @@
 
   interface Props {
     status: StatusDto | null;
+    routeWarning?: string | null;
   }
-  let { status }: Props = $props();
+  let { status, routeWarning = null }: Props = $props();
 
   const sourceLabel = $derived(
     status ? { idle: "Idle", replay: "Replay", live: "Live" }[status.source] : "...",
@@ -27,6 +28,9 @@
     <span class="down">errors <strong>{status.frames_error}</strong></span>
   {/if}
   <span class="spacer"></span>
+  {#if routeWarning}
+    <span class="warn" title={routeWarning}>broker fallback</span>
+  {/if}
   {#if status?.last_error}
     <span class="warn" title={status.last_error}>? {status.last_error.slice(0, 80)}</span>
   {/if}

@@ -1387,6 +1387,21 @@ refreshed and hit `Limits`/`PositionBook` on every probe run. `positions_load`, 
   `LATEST_KITE_ENC_KEY` / `KITE_USERID` are present, without exposing the token. `FV_KITE_FEED=1`
   only marks the provider enabled.
 
+### Phase 2x - fragment-aware broker routing (implemented)
+
+- Startup loads `SCRIP.symbol → fragmentGroup` and `FRAGMENT_MAP.fragmentGroup → broker` from Mongo
+  into the desktop backend. The map is cached for the session; changes are picked up on the next
+  reload.
+- Broker aliases are normalised: `fv` / `finvasia` / `shoonya` → Shoonya, `kite` / `zerodha` → Kite.
+- Settings now has **Market data routing** with the default broker and live fragment-map counts.
+  The default is stored in `broker-settings.json`.
+- Watch add, Stocks card add, Index card add and option-chain load all resolve the instrument's
+  underlying before subscribing.
+- If the mapped broker is unavailable, the app falls back to the configured default (then Shoonya as
+  a safety fallback), emits one warning per key, shows a toast and sets the `broker fallback` status
+  badge. Kite-mapped fragments fall back today because the Kite live provider is not connected yet.
+- Existing subscriptions intentionally keep their current route until the next app reload.
+
 ---
 
 ### Provenance of this document

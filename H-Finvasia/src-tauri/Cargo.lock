@@ -1517,6 +1517,7 @@ dependencies = [
  "bson",
  "chrono",
  "data-encoding",
+ "futures-util",
  "fv-bridge",
  "fv-core",
  "fv-feed",

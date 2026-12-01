@@ -291,6 +291,20 @@ returned for the secondary provider). `kite_bootstrap` reads `LATEST_KITE_ENC_KE
 opens a socket and never returns the token. `FV_KITE_FEED=1` marks the provider enabled for the
 future dual-feed wiring.
 
+### 5.1c Fragment routing (implemented)
+
+`fragment.rs` loads two local Mongo collections at startup:
+
+- `SCRIP`: `symbol → fragmentGroup`;
+- `FRAGMENT_MAP`: `fragmentGroup → broker`.
+
+Broker aliases are normalised (`fv`/`finvasia` → shoonya, `kite`/`zerodha` → kite). The map and the
+default broker (from `broker-settings.json`) live in `AppState`. Watch add, Stocks card add, Index
+card add and option-chain load call `resolve_and_note_route`. A missing/unavailable mapped broker
+falls back to the default broker, then Shoonya; a fallback emits `route:fallback` once per key and the
+status bar shows a `broker fallback` badge. Existing subscriptions are not migrated mid-session.
+`kite_provider_available()` is deliberately false until a Kite live provider exists.
+
 ### 5.2 Subscription budget (politeness rule)
 
 The operator asked that the broker be touched with **at most 100 instruments at a time**. That is a

@@ -42,6 +42,7 @@
   let summary = $state<AccountSummaryDto | null>(null);
   let summaryLoading = $state(false);
   let sessionStale = $state(false);
+  let routeWarning = $state<string | null>(null);
   let positions = $state<PositionDto[]>([]);
   let liveQuotes = $state<Map<string, QuoteDto>>(new Map());
   let notice = $state<string | null>(null);
@@ -433,6 +434,15 @@
               void syncOrderNotices();
             }),
         ],
+        [
+          "route:fallback",
+          () =>
+            events.onRouteFallback((route) => {
+              if (disposed) return;
+              routeWarning = route.message ?? `${route.underlying}: broker routing fallback`;
+              showOrderToast(routeWarning, "warn");
+            }),
+        ],
       ];
 
       for (const [name, subscribe] of subscriptions) {
@@ -623,7 +633,7 @@
 
   <BottomDock onnotify={showOrderToast} />
 
-  <StatusBar {status} />
+  <StatusBar {status} {routeWarning} />
 
   {#if orderToast}
     <div class="order-toast {orderToast.tone}" role="status" aria-live="polite">

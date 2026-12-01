@@ -16,7 +16,7 @@ use fv_bridge::{InstrumentDto, MarketData, PlanDto, QuoteDto, SourceKind, Status
 use fv_core::{Price, SymbolKey};
 use fv_feed::Frame;
 use serde::Serialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -27,6 +27,7 @@ use tauri::async_runtime::JoinHandle;
 
 mod account;
 mod broker_log;
+mod fragment;
 mod groups;
 mod kite;
 mod orders;
@@ -61,6 +62,11 @@ pub struct AppState {
     /// Set when the exchange rejects the WebSocket handshake. The next explicit
     /// Connect live forces a fresh TOTP login instead of reusing the token.
     feed_auth_failed: AtomicBool,
+    /// Underlying → fragment → broker routing loaded from Mongo at startup.
+    fragments: Mutex<fragment::FragmentMap>,
+    broker_settings: Mutex<fragment::BrokerSettings>,
+    /// Per-key fallback messages already emitted to the UI.
+    route_fallbacks: Mutex<BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -188,6 +194,7 @@ fn watch_add(
     save_watch(&app, state.inner());
     persist_active_container(&app, state.inner());
     sync_group_subscriptions(&app, state.inner());
+    resolve_and_note_route(&app, state.inner(), &key);
     let _ = app.emit("watch:changed", payload);
     Ok(plan)
 }
@@ -378,6 +385,35 @@ async fn kite_bootstrap() -> kite::KiteBootstrapDto {
     kite::bootstrap().await
 }
 
+#[tauri::command]
+fn broker_settings_get(state: State<'_, Arc<AppState>>) -> fragment::BrokerSettings {
+    state.broker_settings.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn broker_settings_set(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    settings: fragment::BrokerSettings,
+) -> Result<fragment::BrokerSettings, String> {
+    let saved = fragment::write_settings(&broker_settings_file(&app), &settings)?;
+    *state.broker_settings.lock().unwrap() = saved.clone();
+    // Existing subscriptions intentionally keep their current route until the
+    // next app reload; only the default for new loads changes now.
+    Ok(saved)
+}
+
+#[tauri::command]
+fn fragment_status(state: State<'_, Arc<AppState>>) -> fragment::FragmentStatusDto {
+    let default_broker = state.broker_settings.lock().unwrap().default_broker.clone();
+    state.fragments.lock().unwrap().status(&default_broker)
+}
+
+#[tauri::command]
+fn route_for(state: State<'_, Arc<AppState>>, key: String) -> Option<fragment::RouteResolution> {
+    resolve_route_only(state.inner(), &key)
+}
+
 // ---------------------------------------------------------------------------
 // Option chain
 // ---------------------------------------------------------------------------
@@ -410,6 +446,7 @@ fn chain_expiries(state: State<'_, Arc<AppState>>, underlying: String) -> Vec<St
 /// return metadata plus any quotes already known.
 #[tauri::command]
 fn chain_load(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     chain_id: String,
     underlying: String,
@@ -451,6 +488,7 @@ fn chain_load(
     };
 
     forward_plan_to_live(&state, &plan);
+    resolve_and_note_route(&app, state.inner(), &underlying);
     tracing::info!(
         chain_id = %chain_id,
         underlying = %underlying,
@@ -571,8 +609,64 @@ fn index_groups_file(app: &AppHandle) -> std::path::PathBuf {
     groups::index_file_path(&config_dir(app))
 }
 
+fn broker_settings_file(app: &AppHandle) -> std::path::PathBuf {
+    fragment::settings_path(&config_dir(app))
+}
+
 fn watch_file(app: &AppHandle) -> std::path::PathBuf {
     groups::watch_path(&config_dir(app))
+}
+
+/// Kite is prepared but does not have a live provider yet. Until that provider
+/// exists, a Kite-mapped fragment must fall back to the default broker.
+fn kite_provider_available() -> bool {
+    false
+}
+
+fn resolve_route_only(state: &Arc<AppState>, key: &str) -> Option<fragment::RouteResolution> {
+    let underlying = {
+        let market = state.market.lock().unwrap();
+        let instrument = market.instrument(key)?;
+        instrument
+            .underlying
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or(instrument.trading_symbol)
+    };
+    let default_broker = state.broker_settings.lock().unwrap().default_broker.clone();
+    let map = state.fragments.lock().unwrap().clone();
+    Some(map.resolve(
+        &underlying,
+        &default_broker,
+        fragment::BrokerAvailability {
+            shoonya: true,
+            kite: kite_provider_available(),
+        },
+    ))
+}
+
+/// Resolve a newly loaded instrument and emit one fallback notice per key.
+fn resolve_and_note_route(app: &AppHandle, state: &Arc<AppState>, key: &str) {
+    let Some(route) = resolve_route_only(state, key) else {
+        return;
+    };
+    if !route.fallback {
+        return;
+    }
+    let first = {
+        let mut seen = state.route_fallbacks.lock().unwrap();
+        if seen.contains_key(key) {
+            false
+        } else {
+            seen.insert(key.to_string(), route.message.clone().unwrap_or_default());
+            true
+        }
+    };
+    if first {
+        if let Some(message) = route.message.as_deref() {
+            tracing::warn!(key, %message, "broker routing fallback");
+        }
+        let _ = app.emit("route:fallback", route);
+    }
 }
 
 /// Persist the current watch list so the next launch can resume it.
@@ -905,6 +999,7 @@ fn container_add(
         apply_watch(&app, state.inner(), parse_watch_keys(&keys));
     }
     sync_group_subscriptions(&app, state.inner());
+    resolve_and_note_route(&app, state.inner(), &key);
     Ok(view)
 }
 
@@ -1120,6 +1215,7 @@ fn index_container_add(
     ensure_index_containers(&path)?;
     groups::add_key(&path, &name, &key)?;
     sync_index_subscriptions(&app, state.inner());
+    resolve_and_note_route(&app, state.inner(), &key);
     Ok(groups::view(&path))
 }
 
@@ -1987,6 +2083,11 @@ async fn load_master(state: Arc<AppState>, app: AppHandle) {
 
     let status = state.market.lock().unwrap().status(Instant::now());
     let _ = app.emit("status:changed", status);
+    // Fragment routing can now resolve the stored watch keys as well.
+    let keys = state.market.lock().unwrap().watched();
+    for key in keys {
+        resolve_and_note_route(&app, &state, &key);
+    }
     let _ = app.emit("master:ready", ());
 }
 
@@ -2028,6 +2129,9 @@ fn main() {
         rest: account::RestClient::new().expect("rest client"),
         trailing: Mutex::new(Vec::new()),
         feed_auth_failed: AtomicBool::new(false),
+        fragments: Mutex::new(fragment::FragmentMap::default()),
+        broker_settings: Mutex::new(fragment::BrokerSettings::default()),
+        route_fallbacks: Mutex::new(BTreeMap::new()),
     });
 
     let rx_slot = Arc::new(Mutex::new(Some(rx)));
@@ -2048,6 +2152,34 @@ fn main() {
 
             let demo_handle = handle.clone();
             tauri::async_runtime::spawn(load_master(setup_state.clone(), handle.clone()));
+
+            // Fragment routing: load broker settings synchronously, then the
+            // Mongo mapping once in the background.
+            *setup_state.broker_settings.lock().unwrap() =
+                fragment::read_settings(&broker_settings_file(&handle));
+            {
+                let fragment_state = setup_state.clone();
+                let fragment_handle = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    tracing::info!("loading fragment map");
+                    let map = fragment::load().await;
+                    let loaded = map.is_loaded();
+                    let status = map.status("shoonya");
+                    tracing::info!(
+                        loaded,
+                        underlyings = status.underlyings,
+                        fragments = status.fragments,
+                        error = ?status.error,
+                        "fragment map load finished"
+                    );
+                    *fragment_state.fragments.lock().unwrap() = map;
+                    let keys = fragment_state.market.lock().unwrap().watched();
+                    for key in keys {
+                        resolve_and_note_route(&fragment_handle, &fragment_state, &key);
+                    }
+                    let _ = fragment_handle.emit("fragment:ready", loaded);
+                });
+            }
 
             let demo_mode = std::env::var("FV_AUTOSTART_DEMO")
                 .map(|v| v == "1")
@@ -2186,6 +2318,10 @@ fn main() {
             start_live,
             session_info,
             kite_bootstrap,
+            broker_settings_get,
+            broker_settings_set,
+            fragment_status,
+            route_for,
             chain_underlyings,
             chain_expiries,
             chain_load,
