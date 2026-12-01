@@ -1,10 +1,10 @@
 H-Finvasia release build
-tag: v26.12.01.2
+tag: v26.12.01.3
 version: 0.2.0
-buildVersion: 26.12.01.2
-commit: 03cbb86
+buildVersion: 26.12.01.3
+commit: 62d94e0
 dirty: false
-built: 2026-12-01T14:44:08.962Z
+built: 2026-12-01T16:12:34.886Z
 rustc: rustc 1.99.1 (58cf8f9c3 2026-10-13)
 cargo: cargo 1.99.1 (5f94df478 2026-08-27)
 node: v24.22.1
@@ -12,5 +12,5 @@ signed: no
 target: Microsoft Windows 10.0.19045 / X64
 
 artifacts:
-89295a8f7d5cfbd1b292bec19dd758d48a14f12f25d8e9fa200b5e5041c08d06 23904256 h-finvasia-v26.12.01.2.exe (desktop app)
-5f4df81c31eac69e95a0422c82a51b78176d7478ff6f2f1509aeb9725f1c0173 10588672 h-finvasia-cli-v26.12.01.2.exe (headless CLI)
+26e6326a001e6cd05da97f9645486891ab341368685b5feb8acdac4fc499d70f 24082432 h-finvasia-v26.12.01.3.exe (desktop app)
+6e1df03fba546c255d3cf42273809baa76a76eb971b57d9c01f82a70d436ba21 10588672 h-finvasia-cli-v26.12.01.3.exe (headless CLI)
