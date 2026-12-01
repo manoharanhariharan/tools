@@ -28,11 +28,10 @@ stored session exists.
 `master` needs a local MongoDB (`FV_MONGO_URI`, default
 `mongodb://127.0.0.1:27017`); `doctor`, `replay` and `bench` do not.
 
-## A note on older files
+## Older files
 
-`h-finvasia-v*.exe` builds **before** `v26.12.01.3` were CLI-only (the UI did not
-exist yet). From `v26.12.01.3` the unqualified name is the desktop app and the CLI
-is suffixed `-cli`.
+Only the current desktop and CLI executables are kept. Older release binaries are
+pruned on each publish and are not restored.
 
 ## Adding a build
 

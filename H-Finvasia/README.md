@@ -262,8 +262,9 @@ Runs frontend + Rust gates, commits source, builds both binaries, publishes to *
 | `h-finvasia-v<tag>.exe` | **desktop app** — double-click |
 | `h-finvasia-cli-v<tag>.exe` | headless CLI |
 
-plus `BUILD.txt`, `SHA256SUMS.txt`, `README.md`. (Sibling tools use `publish/`; `releases/` is a
-deliberate choice for this project.)
+plus `BUILD.txt`, `SHA256SUMS.txt`, `README.md`. Only the current release binaries are kept;
+older executables are pruned on each publish and are not restored. (Sibling tools use `publish/`;
+`releases/` is a deliberate choice for this project.)
 
 ---
 

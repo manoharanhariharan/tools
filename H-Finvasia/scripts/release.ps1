@@ -219,12 +219,19 @@ try {
     Copy-Item $guiExe $guiPath -Force
     Copy-Item $cliExe $cliPath -Force
 
+    # Keep only this release's executables. Older artifacts are intentionally
+    # deleted and must not be restored; the releases folder is a publishing
+    # shelf, not an archive.
+    Get-ChildItem $releases -Filter "*.exe" |
+        Where-Object { $_.Name -ne $guiArtifact -and $_.Name -ne $cliArtifact } |
+        Remove-Item -Force
+
     $guiHash = (Get-FileHash $guiPath -Algorithm SHA256).Hash.ToLower()
     $guiSize = (Get-Item $guiPath).Length
     $cliHash = (Get-FileHash $cliPath -Algorithm SHA256).Hash.ToLower()
     $cliSize = (Get-Item $cliPath).Length
 
-    # Keep checksums for every published executable.
+    # Checksums for the current release executables only.
     Get-ChildItem $releases -Filter "*.exe" |
         Sort-Object Name |
         ForEach-Object {
@@ -290,11 +297,10 @@ stored session exists.
 ``master`` needs a local MongoDB (``FV_MONGO_URI``, default
 ``mongodb://127.0.0.1:27017``); ``doctor``, ``replay`` and ``bench`` do not.
 
-## A note on older files
+## Older files
 
-``h-finvasia-v*.exe`` builds **before** ``$Version`` were CLI-only (the UI did not
-exist yet). From ``$Version`` the unqualified name is the desktop app and the CLI
-is suffixed ``-cli``.
+Only the current desktop and CLI executables are kept. Older release binaries are
+pruned on each publish and are not restored.
 
 ## Adding a build
 
