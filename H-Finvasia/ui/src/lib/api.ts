@@ -472,4 +472,6 @@ export const events = {
     listen<KiteStatusDto>("kite:status", (event) => handler(event.payload)),
   onKiteError: (handler: (message: string) => void) =>
     listen<string>("kite:error", (event) => handler(event.payload)),
+  onChainWarning: (handler: (message: string) => void) =>
+    listen<string>("chain:warning", (event) => handler(event.payload)),
 };

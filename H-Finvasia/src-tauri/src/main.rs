@@ -523,7 +523,7 @@ fn chain_load(
     strikes: Option<usize>,
     atm: Option<String>,
 ) -> Result<Vec<fv_bridge::ChainRowDto>, String> {
-    let (plan, rows) = {
+    let (plan, rows, requested, accepted) = {
         let mut market = state.market.lock().unwrap();
 
         let legs: Vec<fv_master::Instrument> = match market.master() {
@@ -543,7 +543,9 @@ fn chain_load(
         // the venue for hundreds of instruments.
         let centre = atm.and_then(|value| fv_core::Price::parse(value.trim()).ok());
         let window = fv_bridge::chain_window(&legs, strikes.unwrap_or(10).clamp(1, 20), centre);
+        let requested = window.len();
         let plan = market.set_chain(&chain_id, window);
+        let accepted = market.chain_count(&chain_id);
         let rows: Vec<fv_bridge::ChainRowDto> = legs
             .iter()
             .map(|instrument| {
@@ -553,11 +555,25 @@ fn chain_load(
                 )
             })
             .collect();
-        (plan, rows)
+        (plan, rows, requested, accepted)
     };
 
     forward_plan_to_live(&state, &plan);
     resolve_and_note_route(&app, state.inner(), &underlying);
+    if accepted < requested {
+        let message = format!(
+            "{underlying} {expiry}: {accepted} of {requested} chain legs subscribed. The 100-instrument budget is full; close a pinned chain or remove group instruments to load the rest."
+        );
+        tracing::warn!(
+            chain_id = %chain_id,
+            underlying = %underlying,
+            expiry = %expiry,
+            requested,
+            accepted,
+            "option chain is partial"
+        );
+        let _ = app.emit("chain:warning", message);
+    }
     tracing::info!(
         chain_id = %chain_id,
         underlying = %underlying,

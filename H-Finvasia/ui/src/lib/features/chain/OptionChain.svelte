@@ -90,6 +90,9 @@
   });
 
   const liveCount = $derived(rows.filter((row) => row.live).length);
+  // The grid window has `visibleRows` strikes and two legs per strike. When the
+  // shared budget clamps the chain, `liveCount` is smaller than this.
+  const expectedLegs = $derived(visibleRows.length * 2);
 
   const suggestions = $derived.by(() => {
     const needle = underlying.trim().toUpperCase();
@@ -487,7 +490,14 @@
         <span class="spacer"></span>
         <span class="chain-meta">
           <Badge label={`${rows.length} legs`} />
-          <Badge label={`${liveCount} live`} tone={liveCount > 0 ? "ok" : "warn"} dot />
+          <Badge
+            label={liveCount < expectedLegs ? `${liveCount}/${expectedLegs} live` : `${liveCount} live`}
+            tone={liveCount > 0 && liveCount >= expectedLegs ? "ok" : "warn"}
+            dot
+            title={liveCount < expectedLegs
+              ? "The shared 100-instrument budget is full; close a pinned chain or remove group instruments."
+              : ""}
+          />
         </span>
       {/if}
     {/if}

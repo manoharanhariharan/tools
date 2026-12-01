@@ -335,6 +335,9 @@ product rule, not a venue limit, and it is enforced in three places:
 | UI | nothing is subscribed on page open; *Load and subscribe* or an explicit context-menu action is required, and the status bar shows `subscribed N/100` |
 
 Overflow is returned in the `PlanDto` (`rejected`, `truncated`) and shown, never silently dropped.
+`chain_window` returns strikes ordered by distance from the ATM and `set_chain` preserves that order
+when the budget clamps, so a partial chain keeps the strikes around the money. `chain_load` emits
+`chain:warning` with the accepted/total count so the UI can explain the gap.
 The rest of the expiry stays in the local master and is served as metadata; it is not streamed.
 
 ### 5.3 Order write path

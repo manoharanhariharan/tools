@@ -470,6 +470,14 @@
               }
             }),
         ],
+        [
+          "chain:warning",
+          () =>
+            events.onChainWarning((message) => {
+              if (disposed) return;
+              showOrderToast(message, "warn");
+            }),
+        ],
       ];
 
       for (const [name, subscribe] of subscriptions) {

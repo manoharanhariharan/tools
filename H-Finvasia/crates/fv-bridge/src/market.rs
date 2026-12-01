@@ -653,7 +653,13 @@ impl MarketData {
     /// intact; only the remaining global budget is used by this group.
     pub fn set_chain(&mut self, chain_id: &str, keys: Vec<SymbolKey>) -> PlanDto {
         let before = self.desired_keys();
-        let target: BTreeSet<SymbolKey> = keys.into_iter().collect();
+        // Preserve the caller's order: `chain_window` returns the ATM-nearest
+        // strikes first, which is what should survive a budget clamp.
+        let mut seen = BTreeSet::new();
+        let target: Vec<SymbolKey> = keys
+            .into_iter()
+            .filter(|key| seen.insert(key.clone()))
+            .collect();
 
         // Keys already subscribed elsewhere are free; only new keys consume
         // the global budget.
@@ -724,6 +730,11 @@ impl MarketData {
             .get(chain_id)
             .map(|group| group.contains(key))
             .unwrap_or(false)
+    }
+
+    /// Number of instruments accepted for one chain tab (after the budget clamp).
+    pub fn chain_count(&self, chain_id: &str) -> usize {
+        self.chains.get(chain_id).map(BTreeSet::len).unwrap_or(0)
     }
 
     /// Total unique instruments currently subscribed (watch + groups + chains).
@@ -854,13 +865,23 @@ pub fn chain_window(
 
     let start = centre.saturating_sub(strikes_each_side);
     let end = (centre + strikes_each_side).min(strikes.len() - 1);
-    let selected: std::collections::BTreeSet<Price> =
-        strikes[start..=end].iter().copied().collect();
 
-    legs.iter()
-        .filter(|leg| selected.contains(&leg.strike))
-        .map(|leg| leg.key.clone())
-        .collect()
+    // Order the window by distance from the ATM. When the shared subscription
+    // budget is tight, the caller keeps a prefix of this list, so the strikes
+    // that survive are the ones around the money rather than the lowest.
+    let atm_strike = strikes[centre];
+    let mut selected: Vec<Price> = strikes[start..=end].to_vec();
+    selected.sort_by_key(|strike| {
+        (strike.scaled() as i128 - atm_strike.scaled() as i128).unsigned_abs()
+    });
+
+    let mut keys = Vec::with_capacity(selected.len() * 2);
+    for strike in selected {
+        for leg in legs.iter().filter(|leg| leg.strike == strike) {
+            keys.push(leg.key.clone());
+        }
+    }
+    keys
 }
 
 fn price_dto(price: Price, decimals: u8) -> PriceDto {

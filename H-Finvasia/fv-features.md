@@ -1118,6 +1118,10 @@ The chain grid is now the standard calls/strike/puts ladder:
 - **Default window:** 10 strikes either side of the ATM (21 rows), controlled by *Far strikes*. The
   backend still subscribes only `strikes*2+1` strikes (42 legs at the default), so the 100-instrument
   budget is untouched.
+- **Budget clamp:** pinned chains share the 100-instrument budget. When a newly loaded chain cannot
+  fit its whole window, the backend keeps the **ATM-nearest** legs first (not the lowest strikes) and
+  emits `chain:warning` with the accepted/total count, so a partial chain is explained instead of
+  looking like a feed failure.
 - **ATM/spot:** the chain asks the local watch quotes for the underlying spot and passes it to
   `chain_load`, so the window centres on the market rather than the middle of the chain. The ATM is
   frozen at load so ticks do not shift the ladder under the cursor. If the underlying is not watched

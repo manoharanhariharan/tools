@@ -238,7 +238,7 @@ status badge plus a warning toast. Existing subscriptions keep their route until
 | Rule | Value |
 |---|---|
 | Total instruments subscribed at once | **100** (active watch + all group members + option chain combined) |
-| Option-chain legs subscribed | only a +/- strikes window (default +/-10 = 42 legs) per chain tab; all pinned tabs share the 100 budget, and other strikes stay in the local master as metadata |
+| Option-chain legs subscribed | only a +/- strikes window (default +/-10 = 42 legs) per chain tab; all pinned tabs share the 100 budget, and other strikes stay in the local master as metadata. If the budget is tight, the **ATM-nearest** legs are kept first and the UI warns how many of the requested window were accepted |
 | Websocket connections per session | 1 Shoonya, plus 1 Kite when Kite-routed instruments exist and the stored session is accepted |
 | Automatic broker calls | **one connect at launch** when a valid session exists; the account strip refreshes only on mount, on first connect, or manually - never on a timer |
 | Automatic login | adopts a valid stored/env token; if none validates, performs the fv-client TOTP login and stores the fresh token in `CONFIGS_GLOBAL`. Kite sessions are never created automatically |

@@ -624,10 +624,14 @@ mod tests {
             .collect();
 
         let window = chain_window(&legs, 1, Some(Price::parse("25800").unwrap()));
-        // 3 strikes (25700, 25800, 25900) x 2 sides.
+        // 3 strikes (25700, 25800, 25900) x 2 sides, ATM first.
         assert_eq!(window.len(), 6);
-        assert!(window.iter().any(|k| k.token() == "258001"));
-        assert!(window.iter().any(|k| k.token() == "258002"));
+        assert_eq!(window[0].token(), "258001");
+        assert_eq!(window[1].token(), "258002");
+        assert_eq!(window[2].token(), "257001");
+        assert_eq!(window[3].token(), "257002");
+        assert_eq!(window[4].token(), "259001");
+        assert_eq!(window[5].token(), "259002");
         assert!(
             !window.iter().any(|k| k.token() == "250001"),
             "far strike excluded"
@@ -636,6 +640,33 @@ mod tests {
         // Without an ATM the window centres on the middle of the chain.
         let centred = chain_window(&legs, 0, None);
         assert_eq!(centred.len(), 2, "one strike, both sides");
+    }
+
+    #[test]
+    fn chain_budget_clamp_keeps_the_atm_nearest_legs() {
+        let mut md = market();
+        // Leave only five subscription slots in the global budget.
+        let watch: Vec<SymbolKey> = (0..95)
+            .map(|i| SymbolKey::parse(&format!("NSE|{i}")).unwrap())
+            .collect();
+        md.set_watch(watch);
+
+        // ATM-first order, as `chain_window` produces.
+        let chain: Vec<SymbolKey> = (0..12)
+            .map(|i| SymbolKey::parse(&format!("NFO|{}", 258_000 + i)).unwrap())
+            .collect();
+        md.set_chain("c1", chain.clone());
+
+        assert_eq!(md.chain_count("c1"), 5);
+        for key in &chain[..5] {
+            assert!(md.chain_contains("c1", key), "ATM-near key must be kept");
+        }
+        for key in &chain[5..] {
+            assert!(
+                !md.chain_contains("c1", key),
+                "far key must be dropped first"
+            );
+        }
     }
 
     #[test]
