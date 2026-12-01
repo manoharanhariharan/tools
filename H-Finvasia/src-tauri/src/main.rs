@@ -191,6 +191,7 @@ fn watch_add(
     key: String,
 ) -> Result<PlanDto, String> {
     let parsed = SymbolKey::parse(&key).map_err(|e| e.to_string())?;
+    install_routes(state.inner(), std::slice::from_ref(&parsed));
     let (plan, payload) = {
         let mut market = state.market.lock().unwrap();
         let plan = market.add_to_watch(parsed);
@@ -467,8 +468,29 @@ fn broker_settings_set(
 ) -> Result<fragment::BrokerSettings, String> {
     let saved = fragment::write_settings(&broker_settings_file(&app), &settings)?;
     *state.broker_settings.lock().unwrap() = saved.clone();
-    // Existing subscriptions intentionally keep their current route until the
-    // next app reload; only the default for new loads changes now.
+    // Existing keys keep their route; the new limits are applied immediately so
+    // lowering a budget releases the excess instead of leaving it in place.
+    let plan = {
+        let mut market = state.market.lock().unwrap();
+        let plan = market.apply_limits(saved.limits());
+        let status = market.status(Instant::now());
+        let _ = app.emit("status:changed", status);
+        plan
+    };
+    forward_plan_to_live(state.inner(), &plan);
+    let payload = {
+        let market = state.market.lock().unwrap();
+        watch_snapshot(&market)
+    };
+    let _ = app.emit("watch:changed", payload);
+    if !plan.rejected.is_empty() {
+        let message = format!(
+            "Broker limits applied: {} instrument(s) could not stay subscribed.",
+            plan.rejected.len()
+        );
+        tracing::warn!(dropped = plan.rejected.len(), "per-broker limits applied");
+        let _ = app.emit("broker:budget", message);
+    }
     Ok(saved)
 }
 
@@ -523,9 +545,8 @@ fn chain_load(
     strikes: Option<usize>,
     atm: Option<String>,
 ) -> Result<Vec<fv_bridge::ChainRowDto>, String> {
-    let (plan, rows, requested, accepted) = {
-        let mut market = state.market.lock().unwrap();
-
+    let (legs, window) = {
+        let market = state.market.lock().unwrap();
         let legs: Vec<fv_master::Instrument> = match market.master() {
             Some(master) => master
                 .option_chain(&underlying, &expiry)
@@ -543,6 +564,15 @@ fn chain_load(
         // the venue for hundreds of instruments.
         let centre = atm.and_then(|value| fv_core::Price::parse(value.trim()).ok());
         let window = fv_bridge::chain_window(&legs, strikes.unwrap_or(10).clamp(1, 20), centre);
+        (legs, window)
+    };
+
+    // Every leg shares the underlying's route; install it before the budget
+    // clamp so a Kite-mapped chain uses Kite's budget, not Shoonya's.
+    install_routes(state.inner(), &window);
+
+    let (plan, rows, requested, accepted) = {
+        let mut market = state.market.lock().unwrap();
         let requested = window.len();
         let plan = market.set_chain(&chain_id, window);
         let accepted = market.chain_count(&chain_id);
@@ -562,7 +592,7 @@ fn chain_load(
     resolve_and_note_route(&app, state.inner(), &underlying);
     if accepted < requested {
         let message = format!(
-            "{underlying} {expiry}: {accepted} of {requested} chain legs subscribed. The 100-instrument budget is full; close a pinned chain or remove group instruments to load the rest."
+            "{underlying} {expiry}: {accepted} of {requested} chain legs subscribed. The per-broker budget is full; close a pinned chain, remove group instruments, or raise the broker limit in Settings to load the rest."
         );
         tracing::warn!(
             chain_id = %chain_id,
@@ -654,6 +684,7 @@ fn sync_position_keys(state: &Arc<AppState>, view: &account::PositionsView) {
             SymbolKey::parse(&format!("{}|{}", position.exchange, position.token)).ok()
         })
         .collect();
+    install_routes(state, &keys);
     let plan = { state.market.lock().unwrap().set_position_keys(keys) };
     forward_plan_to_live(state, &plan);
 }
@@ -841,6 +872,57 @@ fn resolve_and_note_route(app: &AppHandle, state: &Arc<AppState>, key: &str) {
     }
 }
 
+/// Translate the routing string into the bridge's broker enum.
+fn data_broker(name: &str) -> fv_bridge::Broker {
+    match fragment::normalize_broker(name).as_str() {
+        "kite" => fv_bridge::Broker::Kite,
+        _ => fv_bridge::Broker::Shoonya,
+    }
+}
+
+/// Install the effective broker for every key before it is added to a
+/// subscription set. Skipped until Kite readiness is known, so startup loads
+/// cannot pin everything to Shoonya by accident.
+fn install_routes(state: &Arc<AppState>, keys: &[SymbolKey]) {
+    if !state.kite.lock().unwrap().initialized {
+        return;
+    }
+    let mut routes = Vec::new();
+    for key in keys {
+        if let Some(route) = resolve_route_only(state, &key.as_wire()) {
+            routes.push((key.clone(), data_broker(&route.effective_broker)));
+        }
+    }
+    if !routes.is_empty() {
+        state.market.lock().unwrap().set_routes(routes);
+    }
+}
+
+/// Re-resolve every desired key after Kite readiness changes, then re-clamp the
+/// per-broker budgets. Only used before a live connect or on an explicit
+/// settings change; running subscriptions keep their route.
+fn refresh_routes(app: &AppHandle, state: &Arc<AppState>) -> PlanDto {
+    let keys = state.market.lock().unwrap().subscription_keys();
+    install_routes(state, &keys);
+    let limits = state.broker_settings.lock().unwrap().limits();
+    let plan = state.market.lock().unwrap().apply_limits(limits);
+    forward_plan_to_live(state, &plan);
+    let payload = {
+        let market = state.market.lock().unwrap();
+        watch_snapshot(&market)
+    };
+    let _ = app.emit("watch:changed", payload);
+    if !plan.rejected.is_empty() {
+        let message = format!(
+            "Broker subscription limits: {} instrument(s) could not stay subscribed.",
+            plan.rejected.len()
+        );
+        tracing::warn!(dropped = plan.rejected.len(), "per-broker limits applied");
+        let _ = app.emit("broker:budget", message);
+    }
+    plan
+}
+
 /// Persist the current watch list so the next launch can resume it.
 fn save_watch(app: &AppHandle, state: &Arc<AppState>) {
     let keys = state.market.lock().unwrap().watched();
@@ -940,6 +1022,7 @@ fn parse_watch_keys(stored: &[String]) -> Vec<SymbolKey> {
 }
 
 fn apply_watch(app: &AppHandle, state: &Arc<AppState>, keys: Vec<SymbolKey>) -> PlanDto {
+    install_routes(state, &keys);
     let (plan, payload) = {
         let mut market = state.market.lock().unwrap();
         let plan = market.set_watch(keys);
@@ -970,6 +1053,7 @@ fn group_subscription_keys(app: &AppHandle) -> Vec<SymbolKey> {
 /// Reconcile the group subscription set with the live feed.
 fn sync_group_subscriptions(app: &AppHandle, state: &Arc<AppState>) -> PlanDto {
     let keys = group_subscription_keys(app);
+    install_routes(state, &keys);
     let plan = {
         let mut market = state.market.lock().unwrap();
         market.set_group_keys(keys)
@@ -978,7 +1062,7 @@ fn sync_group_subscriptions(app: &AppHandle, state: &Arc<AppState>) -> PlanDto {
     if plan.truncated {
         tracing::warn!(
             dropped = plan.rejected.len(),
-            "group subscriptions exceeded the 100-instrument budget"
+            "group subscriptions exceeded a per-broker budget"
         );
     }
     plan
@@ -998,9 +1082,10 @@ fn index_group_subscription_keys(app: &AppHandle) -> Vec<SymbolKey> {
 }
 
 /// Reconcile the Index-tab card subscription set independently of the Stocks
-/// groups, while sharing the same 100-instrument budget.
+/// groups, while sharing the same per-broker budgets.
 fn sync_index_subscriptions(app: &AppHandle, state: &Arc<AppState>) -> PlanDto {
     let keys = index_group_subscription_keys(app);
+    install_routes(state, &keys);
     let plan = {
         let mut market = state.market.lock().unwrap();
         market.set_index_group_keys(keys)
@@ -1009,7 +1094,7 @@ fn sync_index_subscriptions(app: &AppHandle, state: &Arc<AppState>) -> PlanDto {
     if plan.truncated {
         tracing::warn!(
             dropped = plan.rejected.len(),
-            "index group subscriptions exceeded the 100-instrument budget"
+            "index group subscriptions exceeded a per-broker budget"
         );
     }
     plan
@@ -1924,7 +2009,15 @@ async fn begin_live(
     } else {
         kite::available(&state)
     };
+    // Readiness may have changed the effective broker for stored keys. Install
+    // the routes and re-clamp the budgets before partitioning.
+    let _ = refresh_routes(&app, &state);
 
+    // Budget enforcement may have dropped keys; partition the surviving set.
+    let keys = {
+        let market = state.market.lock().unwrap();
+        market.subscription_keys()
+    };
     let mut shoonya_keys: Vec<SymbolKey> = Vec::new();
     let mut kite_keys: Vec<SymbolKey> = Vec::new();
     for key in keys {
@@ -2369,8 +2462,13 @@ fn main() {
 
             // Fragment routing: load broker settings synchronously, then the
             // Mongo mapping once in the background.
-            *setup_state.broker_settings.lock().unwrap() =
-                fragment::read_settings(&broker_settings_file(&handle));
+            let settings = fragment::read_settings(&broker_settings_file(&handle));
+            setup_state
+                .market
+                .lock()
+                .unwrap()
+                .set_limits(settings.limits());
+            *setup_state.broker_settings.lock().unwrap() = settings;
             {
                 let fragment_state = setup_state.clone();
                 let fragment_handle = handle.clone();
@@ -2403,7 +2501,11 @@ fn main() {
                 let kite_handle = handle.clone();
                 tauri::async_runtime::spawn(async move {
                     let ready = kite::ensure_ready(&kite_state).await;
+                    // Routing needs the instrument master; readiness often wins
+                    // the race with the Mongo master load.
+                    wait_for_master(&kite_state).await;
                     kite_state.route_fallbacks.lock().unwrap().clear();
+                    let _ = refresh_routes(&kite_handle, &kite_state);
                     let _ = kite_handle.emit("kite:status", kite::status(&kite_state));
                     let keys = kite_state.market.lock().unwrap().market_watch_keys();
                     for key in keys {
@@ -2442,6 +2544,15 @@ fn main() {
                     {
                         tracing::warn!(error = %err, "could not sync the active container");
                     }
+
+                    // Routes and budgets need the master and the Kite readiness
+                    // gate. Wait for both before restoring the subscription sets,
+                    // otherwise a split watch list would be clamped as Shoonya.
+                    if auto_connect {
+                        wait_for_master(&resume_state).await;
+                        let _ = kite::ensure_ready(&resume_state).await;
+                    }
+
                     // Every card should stream, not just the active group.
                     sync_group_subscriptions(&resume_handle, &resume_state);
                     // Index cards are a separate, equally live set.
@@ -2465,12 +2576,7 @@ fn main() {
 
                     // Restoring the watch list is local and always happens.
                     if !keys.is_empty() {
-                        let payload = {
-                            let mut market = resume_state.market.lock().unwrap();
-                            market.set_watch(keys.clone());
-                            watch_snapshot(&market)
-                        };
-                        let _ = resume_handle.emit("watch:changed", payload);
+                        apply_watch(&resume_handle, &resume_state, keys);
                     }
 
                     if !auto_connect {

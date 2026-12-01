@@ -189,8 +189,12 @@ pub struct StatusDto {
     pub watch_limit: usize,
     /// Unique instruments subscribed across every group (watch + chain).
     pub subscribed: usize,
-    /// Hard ceiling on [`subscribed`].
+    /// Hard ceiling on [`subscribed`] (sum of the per-broker limits).
     pub subscription_limit: usize,
+    pub subscribed_shoonya: usize,
+    pub subscribed_kite: usize,
+    pub limit_shoonya: usize,
+    pub limit_kite: usize,
     pub frames_total: u64,
     pub frames_error: u64,
     pub frames_per_sec: u64,

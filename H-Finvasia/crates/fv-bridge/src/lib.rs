@@ -11,8 +11,8 @@ pub use dto::{
     PriceDto, QuoteDto, SourceKind, StatusDto, StockRowDto, Trend,
 };
 pub use market::{
-    build_label, chain_window, MarketData, DEFAULT_CHAIN_LIMIT, DEFAULT_MAX_PER_FRAME,
-    DEFAULT_WATCH_LIMIT, MAX_TOTAL_SUBSCRIPTIONS,
+    build_label, chain_window, Broker, BrokerLimits, MarketData, DEFAULT_BROKER_LIMIT,
+    DEFAULT_CHAIN_LIMIT, DEFAULT_MAX_PER_FRAME, DEFAULT_WATCH_LIMIT,
 };
 
 #[cfg(test)]
@@ -684,7 +684,7 @@ mod tests {
 
         assert!(plan.truncated, "overflow must be reported");
         assert_eq!(plan.rejected.len(), 15);
-        assert_eq!(md.subscribed_len(), MAX_TOTAL_SUBSCRIPTIONS);
+        assert_eq!(md.subscribed_len(), DEFAULT_BROKER_LIMIT);
         assert_eq!(md.chain_len(), 5);
     }
 
@@ -706,7 +706,74 @@ mod tests {
             !plan.unsubscribe.is_empty(),
             "trimmed legs are unsubscribed"
         );
-        assert_eq!(md.subscribed_len(), MAX_TOTAL_SUBSCRIPTIONS);
+        assert_eq!(md.subscribed_len(), DEFAULT_BROKER_LIMIT);
+    }
+
+    #[test]
+    fn per_broker_budgets_are_independent() {
+        let mut md = market();
+        md.set_limits(BrokerLimits {
+            shoonya: 2,
+            kite: 2,
+        });
+        for token in ["1", "2", "3"] {
+            md.set_route(
+                SymbolKey::parse(&format!("NSE|{token}")).unwrap(),
+                Broker::Shoonya,
+            );
+            md.set_route(
+                SymbolKey::parse(&format!("NFO|{token}")).unwrap(),
+                Broker::Kite,
+            );
+        }
+
+        let keys: Vec<SymbolKey> = ["NFO|1", "NFO|2", "NFO|3", "NSE|1", "NSE|2", "NSE|3"]
+            .iter()
+            .map(|wire| SymbolKey::parse(wire).unwrap())
+            .collect();
+        let plan = md.set_watch(keys);
+        let status = md.status(Instant::now());
+        assert_eq!(status.subscribed_shoonya, 2);
+        assert_eq!(status.subscribed_kite, 2);
+        assert_eq!(status.subscription_limit, 4);
+        assert_eq!(plan.rejected.len(), 2, "one extra key per broker");
+        assert!(plan.rejected.contains(&"NFO|3".to_string()));
+        assert!(plan.rejected.contains(&"NSE|3".to_string()));
+    }
+
+    #[test]
+    fn lowering_limits_releases_the_excess() {
+        let mut md = market();
+        md.set_limits(BrokerLimits {
+            shoonya: 3,
+            kite: 3,
+        });
+        for token in ["1", "2", "3"] {
+            md.set_route(
+                SymbolKey::parse(&format!("NSE|{token}")).unwrap(),
+                Broker::Shoonya,
+            );
+            md.set_route(
+                SymbolKey::parse(&format!("NFO|{token}")).unwrap(),
+                Broker::Kite,
+            );
+        }
+        let keys: Vec<SymbolKey> = ["NFO|1", "NFO|2", "NFO|3", "NSE|1", "NSE|2", "NSE|3"]
+            .iter()
+            .map(|wire| SymbolKey::parse(wire).unwrap())
+            .collect();
+        md.set_watch(keys);
+        assert_eq!(md.subscribed_len(), 6);
+
+        let plan = md.apply_limits(BrokerLimits {
+            shoonya: 1,
+            kite: 2,
+        });
+        assert!(plan.truncated);
+        assert_eq!(plan.rejected.len(), 3);
+        let status = md.status(Instant::now());
+        assert_eq!(status.subscribed_shoonya, 1);
+        assert_eq!(status.subscribed_kite, 2);
     }
 
     #[test]
@@ -715,7 +782,11 @@ mod tests {
         md.set_watch(vec![SymbolKey::parse("NSE|1").unwrap()]);
         let status = md.status(Instant::now());
         assert_eq!(status.subscribed, 1);
-        assert_eq!(status.subscription_limit, MAX_TOTAL_SUBSCRIPTIONS);
+        assert_eq!(status.subscription_limit, BrokerLimits::default().total());
+        assert_eq!(status.subscribed_shoonya, 1);
+        assert_eq!(status.subscribed_kite, 0);
+        assert_eq!(status.limit_shoonya, DEFAULT_BROKER_LIMIT);
+        assert_eq!(status.limit_kite, DEFAULT_BROKER_LIMIT);
     }
 
     #[test]

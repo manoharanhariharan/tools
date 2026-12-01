@@ -54,6 +54,12 @@ impl WatchSet {
         self.max
     }
 
+    /// Change the watch cap without touching the active set. `MarketData` uses
+    /// this when the operator changes the per-broker budgets.
+    pub fn set_max(&mut self, max: usize) {
+        self.max = max;
+    }
+
     pub fn active(&self) -> &BTreeSet<SymbolKey> {
         &self.active
     }

@@ -215,6 +215,8 @@ export interface KiteStatusDto {
 
 export interface BrokerSettings {
   default_broker: string;
+  shoonya_limit: number;
+  kite_limit: number;
 }
 
 export interface FragmentStatusDto {
@@ -314,6 +316,10 @@ export interface StatusDto {
   watch_limit: number;
   subscribed: number;
   subscription_limit: number;
+  subscribed_shoonya: number;
+  subscribed_kite: number;
+  limit_shoonya: number;
+  limit_kite: number;
   frames_total: number;
   frames_error: number;
   frames_per_sec: number;
@@ -474,4 +480,6 @@ export const events = {
     listen<string>("kite:error", (event) => handler(event.payload)),
   onChainWarning: (handler: (message: string) => void) =>
     listen<string>("chain:warning", (event) => handler(event.payload)),
+  onBrokerBudget: (handler: (message: string) => void) =>
+    listen<string>("broker:budget", (event) => handler(event.payload)),
 };

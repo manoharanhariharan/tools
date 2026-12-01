@@ -142,7 +142,7 @@
   {/if}
 
   <p class="hint" style="padding: 10px 14px; border-top: 1px solid var(--border)">
-    Loading a group replaces the watch list and re-subscribes within the 100-instrument budget.
+    Loading a group replaces the watch list and re-subscribes within the per-broker budgets.
     Groups are stored in the app config folder as JSON.
   </p>
 </section>

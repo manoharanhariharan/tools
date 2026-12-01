@@ -2,7 +2,7 @@
 //!
 //! Deliberately file-backed and broker-free: switching a group only rewrites the
 //! local watch set, which the subscription layer then reconciles within the
-//! 100-instrument budget.
+//! per-broker budgets.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

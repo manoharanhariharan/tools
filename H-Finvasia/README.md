@@ -116,8 +116,9 @@ view and is the fallback for new cards. Cards keep their natural content
 height and the grid scrolls vertically instead of squeezing row content. Every instrument stored in
 any group is subscribed, so all cards stream live - not just the active one. The active group remains
 the list view's watch list; switching it changes which list is shown without dropping the other
-cards' subscriptions. The combined group/watch/chain set stays within the 100-instrument budget, and
-anything beyond it is reported rather than silently dropped.
+cards' subscriptions. The combined group/watch/chain set stays within the per-broker subscription
+budgets (default 100 each; **Settings → Market data routing**), and anything beyond a broker's limit
+is reported rather than silently dropped.
 
 **Index** mirrors the Stocks workspace but keeps its **own group set** (`index-groups.json`), so
 renaming or deleting a card in Stocks never changes Index. **List** shows the index instruments in the
@@ -132,10 +133,11 @@ suggestions; the expiry, strikes, ATM and filter controls then appear. Opening a
 context menu pre-fills and loads it immediately. Once loaded, **Pin** keeps that chain alive as its
 own top-level tab. Exactly one spare **Option chain** tab is maintained, and pinning keeps focus on
 the chain you just pinned. Pinned tabs stay subscribed even when you switch workspace pages; close a
-pinned tab to release its legs. Chain tabs share the same 100-instrument
-budget as the watch list and Stocks groups. The quad layout has calls on the left, puts on the right
-and strike price in the middle. Each side is mirrored around the strike (trade, OI, d OI, volume, LTP, change, bid qty,
-bid, ask, ask qty, then the strike). OI and volume cells carry a proportional background fill. Calls
+pinned tab to release its legs. Chain tabs share the same per-broker budgets as the watch list and
+Stocks groups (default 100 per broker; configurable in Settings). The quad layout has calls on the
+left, puts on the right and strike price in the middle. Each side is mirrored around the strike
+(trade, OI, d OI, volume, LTP, change, bid qty, bid, ask, ask qty, then the strike). OI and volume
+cells carry a proportional background fill. Calls
 and puts are tinted by moneyness (ITM / ATM / OTM) around the spot, with the ATM row highlighted.
 The outermost column on each side exposes B/S on row hover; both open the same prepared ticket.
 The default view is the 10 strikes either side of the ATM; the rest of the chain remains in the
@@ -237,8 +239,8 @@ status badge plus a warning toast. Existing subscriptions keep their route until
 
 | Rule | Value |
 |---|---|
-| Total instruments subscribed at once | **100** (active watch + all group members + option chain combined) |
-| Option-chain legs subscribed | only a +/- strikes window (default +/-10 = 42 legs) per chain tab; all pinned tabs share the 100 budget, and other strikes stay in the local master as metadata. If the budget is tight, the **ATM-nearest** legs are kept first and the UI warns how many of the requested window were accepted |
+| Total instruments subscribed at once | **100 per broker** by default (Shoonya and Kite each have their own configurable budget in Settings) |
+| Option-chain legs subscribed | only a +/- strikes window (default +/-10 = 42 legs) per chain tab; all pinned tabs share their broker's budget, and other strikes stay in the local master as metadata. If the budget is tight, the **ATM-nearest** legs are kept first and the UI warns how many of the requested window were accepted |
 | Websocket connections per session | 1 Shoonya, plus 1 Kite when Kite-routed instruments exist and the stored session is accepted |
 | Automatic broker calls | **one connect at launch** when a valid session exists; the account strip refreshes only on mount, on first connect, or manually - never on a timer |
 | Automatic login | adopts a valid stored/env token; if none validates, performs the fv-client TOTP login and stores the fresh token in `CONFIGS_GLOBAL`. Kite sessions are never created automatically |
@@ -246,8 +248,10 @@ status badge plus a warning toast. Existing subscriptions keep their route until
 | Order type | LMT, MKT (protected limit), SL-L, TSL; one explicit Confirm per ticket; no automatic retry |
 | Account/book calls | positions and order book load only when the bottom dock is opened or refreshed |
 
-Overflow is **refused and reported**, never silently dropped. The status bar shows
-`subscribed N/100` so the budget is always visible.
+Overflow is **refused and reported**, never silently dropped. Settings → **Market data routing** sets
+each broker's subscription limit (default **100 each**, stored in `broker-settings.json`). The status
+bar shows the total `subscribed N/total` plus compact `s N/shoonya-limit` and `k N/kite-limit`
+counters.
 
 
 ---
@@ -378,7 +382,8 @@ scripts/make-icon.ps1      regenerates src-tauri/icons
 - **The Stocks list-view search flyout is NSE cash equities only.** Groups are generic watch lists:
   the card view search (`+` on a group) deliberately searches the full master so options, futures
   and indices can be added there. All group members are subscribed, so cards stream live even when
-  their group is not active; the combined group/watch/chain union is capped at 100 instruments.
+  their group is not active; the combined group/watch/chain union is capped by each broker's
+  subscription limit (default 100 each).
 - **F1/F2 act on the last hovered or clicked row/leg.** The shortcut target is shown in the tabs
   bar; remapping keys is not configurable yet.
 - **Themes and group colours are stored on this machine** (localStorage / `watch-groups.json`).

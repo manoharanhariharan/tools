@@ -142,7 +142,7 @@ The **Index** workspace uses the same card component but its own container file
 (`index-groups.json`) and active pointer, so Stocks and Index edits are independent. Its list view
 shows the active Index group's members and adds new ones through `index_container_add`, which rejects
 non-index instruments. `MarketData` keeps a separate `index_groups` subscription set; both set
-functions share the 100-instrument budget and reconcile minimal plans.
+functions share the per-broker budgets and reconcile minimal plans.
 
 Every instrument row (Index, Stocks list/cards, instrument search, option chain)
 right-clicks into `InstrumentMenu`, which resolves `order_target` once and emits the same items:
@@ -158,7 +158,7 @@ the live list back into the active container, keeping the sidebar count and the 
 The table view uses that active watch list, but the feed subscribes to `MarketData::set_group_keys`
 as well: every instrument in every group is in the desired-key union, so all cards stream live even
 when their group is not active. Group membership is re-read after add/remove/delete and at startup.
-The union (group members + active watch + option chain) is capped at the 100-instrument budget, with
+The union (group members + active watch + option chain) is capped by the per-broker budgets, with
 excess keys reported in the plan rather than silently growing the socket. Switching a container
 changes which list is shown; it does not drop the other cards' subscriptions. Instruments present only
 in a card remain subscribed even when their group is not active.
@@ -172,8 +172,8 @@ Chain tabs are keyed by a UI-generated `chainId` and rendered directly in the to
 row (there is no secondary tab bar). Pinning marks the tab and opens a fresh Option-chain tab; the
 App keeps every chain view mounted (hidden when inactive) so pinned rows and their `onDelta` handlers
 survive page switches. `MarketData` stores a `BTreeMap<chainId, keys>`; `set_chain`/`clear_chain`
-operate on one tab, and the union of all pinned chains participates in the same 100-instrument
-budget as the watch list and groups. Closing a pinned tab calls `chain_close(chainId)`.
+operate on one tab, and the union of all pinned chains participates in the same per-broker budgets
+as the watch list and groups. Closing a pinned tab calls `chain_close(chainId)`.
 
 ### 4.9 The bottom dock is lazy
 
@@ -323,16 +323,19 @@ the specific instrument has a Kite token. `begin_live` partitions the subscripti
 Shoonya and Kite sockets independently; `forward_plan_to_live` routes later add/remove commands by
 the same rule.
 
-### 5.2 Subscription budget (politeness rule)
+### 5.2 Subscription budgets (per broker)
 
-The operator asked that the broker be touched with **at most 100 instruments at a time**. That is a
-product rule, not a venue limit, and it is enforced in three places:
+Each broker has its own configurable subscription budget, defaulting to **100 each**. The operator
+can change them in **Settings → Market data routing**; they are stored in `broker-settings.json` as
+`shoonya_limit` / `kite_limit` and applied immediately (lowering a limit releases the excess).
+`MarketData` holds `BrokerLimits` plus the effective `Broker` for every key, installed by the routing
+layer before a key enters a subscription set.
 
 | Place | Rule |
 |---|---|
-| `MarketData` | `MAX_TOTAL_SUBSCRIPTIONS = 100` across active watch, all group members **and** chain; `set_chain`/`set_group_keys` clamp, `set_watch` trims the chain group |
-| `chain_load` | subscribes only `chain_window(...)` (+/-N strikes around the ATM, default +/-10), never the whole expiry |
-| UI | nothing is subscribed on page open; *Load and subscribe* or an explicit context-menu action is required, and the status bar shows `subscribed N/100` |
+| `MarketData` | `BrokerLimits { shoonya, kite }`; every set is clamped per broker. Priority when trimming: active watch → positions → Stocks groups → Index groups → option chains |
+| `chain_load` | subscribes only `chain_window(...)` (+/-N strikes around the ATM, default +/-10), never the whole expiry; the ATM-nearest keys are accepted first and the clamp respects the chain underlying's effective broker |
+| UI | nothing is subscribed on page open; *Load and subscribe* or an explicit context-menu action is required. The status bar shows total `subscribed N/total` plus `s N/limit` and `k N/limit` |
 
 Overflow is returned in the `PlanDto` (`rejected`, `truncated`) and shown, never silently dropped.
 `chain_window` returns strikes ordered by distance from the ATM and `set_chain` preserves that order

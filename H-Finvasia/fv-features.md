@@ -1020,14 +1020,16 @@ books need the REST scope decision (see below).
     so every chain leg appeared in the watch grid and was labelled "watching". Deltas now update only
     rows that are already on the watch list.
 
-13. **Hard ceiling of 100 simultaneous subscriptions** across watch + chain
-    (`MAX_TOTAL_SUBSCRIPTIONS`). Growing the watch list trims the chain group; overflow is returned in
-    the plan and surfaced in the UI. `status.subscribed` / `subscription_limit` expose the budget, and
-    the status bar renders `subscribed N/100`.
+13. **Per-broker subscription budgets** (default 100 each). Shoonya and Kite are counted
+    independently; both are configurable in Settings and stored in `broker-settings.json`. The
+    priority when a budget is tight is watch → positions → Stocks groups → Index groups → chains.
+    Overflow is returned in the plan and surfaced in the UI. `status.subscribed_*` /
+    `status.limit_*` expose the per-broker counters, and the status bar renders
+    `subscribed N/total` plus `s N/limit` and `k N/limit`.
 
-Verified with one connection: 550-leg chain browsable, **42 subscribed**, `subscribed 45/100`
-(3 watch + 42 chain), bid/qty/LTP/ask/qty/change/%/volume all populated, and every chain row showing
-*Add* rather than "watching".
+Verified with one connection: 550-leg chain browsable, **42 subscribed**, per-broker counters visible,
+bid/qty/LTP/ask/qty/change/%/volume all populated, and every chain row showing *Add* rather than
+"watching".
 
 ---
 
@@ -1082,7 +1084,7 @@ The first layout pass replaces the sidebar shell with the structure the operator
   the local master.
 - Choosing it hands `{underlying, nonce}` to `OptionChain`, which switches tab, sets the underlying,
   loads the nearest expiry and applies the existing +/- strike subscription window. The chain is
-  still only subscribed on an explicit request, so the 100-instrument budget is untouched until then.
+  still only subscribed on an explicit request, so the per-broker budgets are untouched until then.
 - Two root causes fixed along the way:
   - Rows restored from `watch.json` were created **before** the master finished loading and stayed
     bare placeholders (no `underlying`, `has_fno: false`). The app now re-hydrates on `master:ready`.
@@ -1116,9 +1118,9 @@ The chain grid is now the standard calls/strike/puts ladder:
 - **Calls left, puts right, strike in the middle.** Both sides are mirrored: OI, d OI, volume, LTP,
   change, bid qty, bid, ask, ask qty (the bid/ask pair sits next to the strike on both sides).
 - **Default window:** 10 strikes either side of the ATM (21 rows), controlled by *Far strikes*. The
-  backend still subscribes only `strikes*2+1` strikes (42 legs at the default), so the 100-instrument
+  backend still subscribes only `strikes*2+1` strikes (42 legs at the default), so the per-broker
   budget is untouched.
-- **Budget clamp:** pinned chains share the 100-instrument budget. When a newly loaded chain cannot
+- **Budget clamp:** pinned chains share the per-broker budgets. When a newly loaded chain cannot
   fit its whole window, the backend keeps the **ATM-nearest** legs first (not the lowest strikes) and
   emits `chain:warning` with the accepted/total count, so a partial chain is explained instead of
   looking like a feed failure.
@@ -1152,7 +1154,7 @@ refreshed and hit `Limits`/`PositionBook` on every probe run. `positions_load`, 
   created from the persisted watch list at startup. Create (copies the current watch), delete,
   switch and inline rename (double-click) are supported. Every `watch_add`/`watch_remove` writes the
   live list back into the active container, so the sidebar count and watch list cannot drift.
-- Switching a container replaces the watch list and re-subscribes within the 100-instrument budget;
+- Switching a container replaces the watch list and re-subscribes within the per-broker budgets;
   the file work is local and broker-free.
 - Search is debounced and ignores stale responses; the flyout marks already-watched rows and adds
   directly to the active container.
@@ -1231,7 +1233,7 @@ refreshed and hit `Limits`/`PositionBook` on every probe run. `positions_load`, 
   the chosen key to that group (`container_add`). Removing (`container_remove`) and reordering
   (`container_reorder`) are group-scoped; when the edited group is active the watch list is
   reconciled too. The union of every group, the active watch and the option chain stays within the
-  100-instrument budget; excess keys are reported.
+  per-broker budgets; excess keys are reported.
 - Pure ordering/label helpers live in `ui/src/lib/features/stocks/cards.ts`; preference parsing lives
   in `ui/src/lib/layoutPrefs.ts`. Both are unit-tested. Rust tests cover group add/remove/reorder,
   order persistence across rename and the mixed card row builder.
@@ -1374,7 +1376,7 @@ refreshed and hit `Limits`/`PositionBook` on every probe run. `positions_load`, 
   view. The account-strip collapse control now uses the same SVG chevron as the dock.
 - Index groups are independent: they live in `index-groups.json` and have their own active pointer, so
   deleting or renaming a Stocks group never changes the Index tab. The first run seeds an **Indices**
-  card from the master. Both group sets share the 100-instrument subscription budget.
+  card from the master. Both group sets share the per-broker subscription budgets.
 - Every scroll surface (Settings, list/card panes, order book, dialogs) uses `overscroll-behavior:
   contain` and a proper flex scroll container, so trackpad/wheel scrolling works consistently.
 - Escape closes any dialog from inside its body, including the order ticket with focus in the

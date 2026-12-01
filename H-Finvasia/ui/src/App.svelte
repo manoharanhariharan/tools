@@ -478,6 +478,14 @@
               showOrderToast(message, "warn");
             }),
         ],
+        [
+          "broker:budget",
+          () =>
+            events.onBrokerBudget((message) => {
+              if (disposed) return;
+              showOrderToast(message, "warn");
+            }),
+        ],
       ];
 
       for (const [name, subscribe] of subscriptions) {

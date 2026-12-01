@@ -495,7 +495,7 @@
             tone={liveCount > 0 && liveCount >= expectedLegs ? "ok" : "warn"}
             dot
             title={liveCount < expectedLegs
-              ? "The shared 100-instrument budget is full; close a pinned chain or remove group instruments."
+              ? "The per-broker subscription budget is full; close a pinned chain, remove group instruments, or raise the limit in Settings."
               : ""}
           />
         </span>
@@ -532,7 +532,7 @@
       <h3>Nothing loaded</h3>
       <p class="hint">
         Pick an underlying and expiry, then press Load and subscribe. Only the strikes window is
-        subscribed (100 instruments max across the whole app); other strikes stay in the local
+        subscribed (per-broker limits, default 100 each); other strikes stay in the local
         master as metadata and are not streamed.
       </p>
     </div>

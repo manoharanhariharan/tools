@@ -23,9 +23,16 @@
   let { status, info, session, busy, onlive, onorderdefaults, onappearance }: Props = $props();
 
   let defaultBroker = $state("shoonya");
+  let shoonyaLimit = $state(100);
+  let kiteLimit = $state(100);
   let savingBroker = $state(false);
   let routingError = $state<string | null>(null);
   let fragmentStatus = $state<FragmentStatusDto | null>(null);
+
+  function validLimit(value: number, fallback: number): number {
+    if (!Number.isFinite(value)) return fallback;
+    return Math.min(5000, Math.max(1, Math.trunc(value)));
+  }
 
   async function loadRouting() {
     try {
@@ -34,6 +41,8 @@
         api.fragmentStatus(),
       ]);
       defaultBroker = settings.default_broker;
+      shoonyaLimit = settings.shoonya_limit;
+      kiteLimit = settings.kite_limit;
       fragmentStatus = fragments;
     } catch (error) {
       routingError = String(error);
@@ -44,8 +53,14 @@
     savingBroker = true;
     routingError = null;
     try {
-      const saved = await api.brokerSettingsSet({ default_broker: defaultBroker });
+      const saved = await api.brokerSettingsSet({
+        default_broker: defaultBroker,
+        shoonya_limit: validLimit(shoonyaLimit, 100),
+        kite_limit: validLimit(kiteLimit, 100),
+      });
       defaultBroker = saved.default_broker;
+      shoonyaLimit = saved.shoonya_limit;
+      kiteLimit = saved.kite_limit;
       fragmentStatus = await api.fragmentStatus();
     } catch (error) {
       routingError = String(error);
@@ -111,6 +126,35 @@
       </label>
       {#if savingBroker}<span class="muted">Saving...</span>{/if}
     </div>
+    <div class="row" style="margin-bottom: 10px; align-items: flex-end; gap: 10px">
+      <label class="sort-picker">
+        <span>Shoonya limit</span>
+        <input
+          type="number"
+          min="1"
+          max="5000"
+          step="1"
+          bind:value={shoonyaLimit}
+          disabled={savingBroker}
+        />
+      </label>
+      <label class="sort-picker">
+        <span>Kite limit</span>
+        <input
+          type="number"
+          min="1"
+          max="5000"
+          step="1"
+          bind:value={kiteLimit}
+          disabled={savingBroker}
+        />
+      </label>
+      <button disabled={savingBroker} onclick={saveBroker}>Apply limits</button>
+    </div>
+    <p class="hint">
+      Each broker has its own subscription budget (default 100 each). Lowering a limit
+      immediately unsubscribes the excess; raising it takes effect on the next load.
+    </p>
     <p class="hint">
       Underlyings are routed through <code>SCRIP.fragmentGroup</code> and
       <code>FRAGMENT_MAP</code>. Kite-mapped instruments stream from Kite when its session is

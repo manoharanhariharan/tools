@@ -8,6 +8,7 @@
 //! requested instrument should use. It does not open any broker socket.
 
 use futures_util::StreamExt;
+use fv_bridge::{BrokerLimits, DEFAULT_BROKER_LIMIT};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -15,6 +16,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_BROKER: &str = "shoonya";
 pub const BROKER_SETTINGS_FILE: &str = "broker-settings.json";
+pub const MIN_BROKER_LIMIT: usize = 1;
+pub const MAX_BROKER_LIMIT: usize = 5_000;
 
 /// Normalize the broker aliases used by the legacy tooling.
 pub fn normalize_broker(value: &str) -> String {
@@ -29,16 +32,28 @@ pub fn normalize_broker(value: &str) -> String {
 pub struct BrokerSettings {
     #[serde(default = "default_broker")]
     pub default_broker: String,
+    /// Maximum instruments the app will subscribe on Shoonya.
+    #[serde(default = "default_limit")]
+    pub shoonya_limit: usize,
+    /// Maximum instruments the app will subscribe on Kite.
+    #[serde(default = "default_limit")]
+    pub kite_limit: usize,
 }
 
 fn default_broker() -> String {
     DEFAULT_BROKER.to_string()
 }
 
+fn default_limit() -> usize {
+    DEFAULT_BROKER_LIMIT
+}
+
 impl Default for BrokerSettings {
     fn default() -> Self {
         Self {
             default_broker: default_broker(),
+            shoonya_limit: default_limit(),
+            kite_limit: default_limit(),
         }
     }
 }
@@ -49,7 +64,21 @@ impl BrokerSettings {
         if !matches!(broker.as_str(), "shoonya" | "kite") {
             return Err("default broker must be shoonya or kite".into());
         }
+        for (name, limit) in [("Shoonya", self.shoonya_limit), ("Kite", self.kite_limit)] {
+            if !(MIN_BROKER_LIMIT..=MAX_BROKER_LIMIT).contains(&limit) {
+                return Err(format!(
+                    "{name} limit must be between {MIN_BROKER_LIMIT} and {MAX_BROKER_LIMIT}"
+                ));
+            }
+        }
         Ok(())
+    }
+
+    pub fn limits(&self) -> BrokerLimits {
+        BrokerLimits {
+            shoonya: self.shoonya_limit,
+            kite: self.kite_limit,
+        }
     }
 }
 
@@ -63,6 +92,12 @@ pub fn read_settings(path: &Path) -> BrokerSettings {
         .and_then(|text| serde_json::from_str::<BrokerSettings>(&text).ok())
         .map(|settings| BrokerSettings {
             default_broker: normalize_broker(&settings.default_broker),
+            shoonya_limit: settings
+                .shoonya_limit
+                .clamp(MIN_BROKER_LIMIT, MAX_BROKER_LIMIT),
+            kite_limit: settings
+                .kite_limit
+                .clamp(MIN_BROKER_LIMIT, MAX_BROKER_LIMIT),
         })
         .filter(|settings| settings.validate().is_ok())
         .unwrap_or_default()
@@ -72,6 +107,12 @@ pub fn write_settings(path: &Path, settings: &BrokerSettings) -> Result<BrokerSe
     settings.validate()?;
     let settings = BrokerSettings {
         default_broker: normalize_broker(&settings.default_broker),
+        shoonya_limit: settings
+            .shoonya_limit
+            .clamp(MIN_BROKER_LIMIT, MAX_BROKER_LIMIT),
+        kite_limit: settings
+            .kite_limit
+            .clamp(MIN_BROKER_LIMIT, MAX_BROKER_LIMIT),
     };
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
@@ -407,18 +448,50 @@ mod tests {
             &path,
             &BrokerSettings {
                 default_broker: "KITE".into(),
+                shoonya_limit: 120,
+                kite_limit: 150,
             },
         )
         .unwrap();
         assert_eq!(written.default_broker, "kite");
-        assert_eq!(read_settings(&path).default_broker, "kite");
+        assert_eq!(written.shoonya_limit, 120);
+        assert_eq!(written.kite_limit, 150);
+        let reread = read_settings(&path);
+        assert_eq!(reread.default_broker, "kite");
+        assert_eq!(reread.limits().shoonya, 120);
+        assert_eq!(reread.limits().kite, 150);
         assert!(write_settings(
             &path,
             &BrokerSettings {
-                default_broker: "upstox".into()
+                default_broker: "upstox".into(),
+                shoonya_limit: 100,
+                kite_limit: 100,
             }
         )
         .is_err());
+        assert!(write_settings(
+            &path,
+            &BrokerSettings {
+                default_broker: "shoonya".into(),
+                shoonya_limit: 0,
+                kite_limit: 100,
+            }
+        )
+        .is_err());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn settings_default_to_one_hundred_per_broker() {
+        let path = std::env::temp_dir().join(format!(
+            "fv-broker-defaults-{}-{}.json",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::write(&path, r#"{"default_broker":"shoonya"}"#).unwrap();
+        let settings = read_settings(&path);
+        assert_eq!(settings.shoonya_limit, 100);
+        assert_eq!(settings.kite_limit, 100);
         let _ = std::fs::remove_file(path);
     }
 }

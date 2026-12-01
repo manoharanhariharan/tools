@@ -29,8 +29,16 @@
   {/if}
   <span>instruments <strong>{status?.instruments?.toLocaleString() ?? "0"}</strong></span>
   <span>watching <strong>{status?.watched ?? 0}</strong>/{status?.watch_limit ?? 0}</span>
-  <span title="Total instruments subscribed at the broker">
+  <span
+    title={`Shoonya ${status?.subscribed_shoonya ?? 0}/${status?.limit_shoonya ?? 0}, Kite ${status?.subscribed_kite ?? 0}/${status?.limit_kite ?? 0}`}
+  >
     subscribed <strong>{status?.subscribed ?? 0}</strong>/{status?.subscription_limit ?? 0}
+  </span>
+  <span title="Shoonya subscriptions">
+    s <strong>{status?.subscribed_shoonya ?? 0}</strong>/{status?.limit_shoonya ?? 0}
+  </span>
+  <span title="Kite subscriptions">
+    k <strong>{status?.subscribed_kite ?? 0}</strong>/{status?.limit_kite ?? 0}
   </span>
   <span>frames <strong>{status?.frames_total?.toLocaleString() ?? "0"}</strong></span>
   <span>rate <strong>{status?.frames_per_sec ?? 0}</strong>/s</span>

@@ -13,7 +13,7 @@ use fv_core::{Price, Quote, SymbolKey};
 use fv_engine::{Coalescer, DeltaBatch};
 use fv_feed::{Applied, Frame, QuoteBook, WatchSet};
 use fv_master::{Instrument, MemoryMaster};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -22,22 +22,87 @@ use crate::dto::{
     PriceDto, QuoteDto, SourceKind, StatusDto, StockRowDto, Trend,
 };
 
-/// Default watch budget.
+/// Default number of instruments each broker may carry.
 ///
-/// Deliberately conservative: the operator asked that we touch the broker with no
-/// more than 100 instruments at a time. The venue publishes no cap, so this is a
-/// self-imposed politeness limit, not a technical one.
-pub const DEFAULT_WATCH_LIMIT: usize = 100;
+/// The operator can change this per broker in Settings. The values are
+/// deliberately conservative politeness limits, not venue caps.
+pub const DEFAULT_BROKER_LIMIT: usize = 100;
+
+/// Default watch budget with both brokers at their default limit.
+pub const DEFAULT_WATCH_LIMIT: usize = DEFAULT_BROKER_LIMIT * 2;
 
 /// Frames per coalesced UI batch.
 pub const DEFAULT_MAX_PER_FRAME: usize = 600;
 
-/// Maximum option-chain legs subscribed at once.
+/// Maximum option-chain legs subscribed at once per chain tab.
 pub const DEFAULT_CHAIN_LIMIT: usize = 100;
 
-/// Hard ceiling on simultaneous subscriptions across **every** group
-/// (watch + option chain). Exceeding it is refused, not truncated silently.
-pub const MAX_TOTAL_SUBSCRIPTIONS: usize = 100;
+/// The effective broker a key is routed to for market data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Broker {
+    Shoonya,
+    Kite,
+}
+
+impl Broker {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Broker::Shoonya => "shoonya",
+            Broker::Kite => "kite",
+        }
+    }
+}
+
+/// Per-broker subscription budgets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BrokerLimits {
+    pub shoonya: usize,
+    pub kite: usize,
+}
+
+impl Default for BrokerLimits {
+    fn default() -> Self {
+        Self {
+            shoonya: DEFAULT_BROKER_LIMIT,
+            kite: DEFAULT_BROKER_LIMIT,
+        }
+    }
+}
+
+impl BrokerLimits {
+    pub fn total(self) -> usize {
+        self.shoonya.saturating_add(self.kite)
+    }
+
+    pub fn limit(self, broker: Broker) -> usize {
+        match broker {
+            Broker::Shoonya => self.shoonya,
+            Broker::Kite => self.kite,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct BrokerUsage {
+    shoonya: usize,
+    kite: usize,
+}
+
+impl BrokerUsage {
+    fn count(self, broker: Broker) -> usize {
+        match broker {
+            Broker::Shoonya => self.shoonya,
+            Broker::Kite => self.kite,
+        }
+    }
+
+    fn add(&mut self, broker: Broker) {
+        match broker {
+            Broker::Shoonya => self.shoonya += 1,
+            Broker::Kite => self.kite += 1,
+        }
+    }
+}
 
 struct RateMeter {
     count: u64,
@@ -88,6 +153,10 @@ pub struct MarketData {
     /// from the watch list. Multiple pinned chains can coexist.
     chains: BTreeMap<String, BTreeSet<SymbolKey>>,
     chain_limit: usize,
+    /// Per-broker subscription budgets.
+    limits: BrokerLimits,
+    /// Effective broker per key, installed by the routing layer.
+    routes: HashMap<SymbolKey, Broker>,
     master: Option<Arc<MemoryMaster>>,
     source: SourceKind,
     connected: bool,
@@ -111,6 +180,8 @@ impl MarketData {
             positions: BTreeSet::new(),
             chains: BTreeMap::new(),
             chain_limit: DEFAULT_CHAIN_LIMIT,
+            limits: BrokerLimits::default(),
+            routes: HashMap::new(),
             master: None,
             source: SourceKind::Idle,
             connected: false,
@@ -124,8 +195,119 @@ impl MarketData {
     }
 
     pub fn with_watch_limit(mut self, limit: usize) -> Self {
-        self.watch = WatchSet::new(limit);
+        // Test/small-install convenience: cap both brokers and the watch set.
+        self.limits = BrokerLimits {
+            shoonya: limit,
+            kite: limit,
+        };
+        self.watch = WatchSet::new(limit.saturating_mul(2));
         self
+    }
+
+    /// Install the per-broker budgets. Callers that need an immediate re-clamp
+    /// should use [`MarketData::apply_limits`] instead.
+    pub fn set_limits(&mut self, limits: BrokerLimits) {
+        self.limits = limits;
+        self.watch.set_max(self.limits.total());
+    }
+
+    pub fn limits(&self) -> BrokerLimits {
+        self.limits
+    }
+
+    /// Install the effective broker for one key. The routing layer calls this
+    /// before the key is added to any subscription set.
+    pub fn set_route(&mut self, key: SymbolKey, broker: Broker) {
+        self.routes.insert(key, broker);
+    }
+
+    pub fn set_routes(&mut self, routes: impl IntoIterator<Item = (SymbolKey, Broker)>) {
+        for (key, broker) in routes {
+            self.routes.insert(key, broker);
+        }
+    }
+
+    pub fn broker_of(&self, key: &SymbolKey) -> Broker {
+        self.routes.get(key).copied().unwrap_or(Broker::Shoonya)
+    }
+
+    fn usage_of<'a>(&self, keys: impl IntoIterator<Item = &'a SymbolKey>) -> BrokerUsage {
+        let mut usage = BrokerUsage::default();
+        for key in keys {
+            usage.add(self.broker_of(key));
+        }
+        usage
+    }
+
+    fn accept_priority(
+        &self,
+        keys: impl IntoIterator<Item = SymbolKey>,
+        usage: &mut BrokerUsage,
+    ) -> (BTreeSet<SymbolKey>, Vec<SymbolKey>) {
+        let mut accepted = BTreeSet::new();
+        let mut rejected = Vec::new();
+        for key in keys {
+            if accepted.contains(&key) {
+                continue;
+            }
+            let broker = self.broker_of(&key);
+            if usage.count(broker) < self.limits.limit(broker) {
+                usage.add(broker);
+                accepted.insert(key);
+            } else {
+                rejected.push(key);
+            }
+        }
+        (accepted, rejected)
+    }
+
+    /// Re-clamp every set to the per-broker limits in priority order:
+    /// watch → positions → Stocks groups → Index groups → option chains.
+    fn enforce_broker_limits(&mut self) -> Vec<SymbolKey> {
+        let mut usage = BrokerUsage::default();
+        let mut dropped = Vec::new();
+
+        let watch: Vec<SymbolKey> = self.watch.active().iter().cloned().collect();
+        let (accepted, rejected) = self.accept_priority(watch, &mut usage);
+        let _ = self.watch.replace(&accepted);
+        dropped.extend(rejected);
+
+        let positions: Vec<SymbolKey> = self.positions.iter().cloned().collect();
+        let (accepted, rejected) = self.accept_priority(positions, &mut usage);
+        self.positions = accepted;
+        dropped.extend(rejected);
+
+        let groups: Vec<SymbolKey> = self.groups.iter().cloned().collect();
+        let (accepted, rejected) = self.accept_priority(groups, &mut usage);
+        self.groups = accepted;
+        dropped.extend(rejected);
+
+        let index: Vec<SymbolKey> = self.index_groups.iter().cloned().collect();
+        let (accepted, rejected) = self.accept_priority(index, &mut usage);
+        self.index_groups = accepted;
+        dropped.extend(rejected);
+
+        let chain_ids: Vec<String> = self.chains.keys().cloned().collect();
+        for id in chain_ids {
+            let keys: Vec<SymbolKey> = self
+                .chains
+                .get(&id)
+                .map(|group| group.iter().cloned().collect())
+                .unwrap_or_default();
+            let (accepted, rejected) = self.accept_priority(keys, &mut usage);
+            self.chains.insert(id, accepted);
+            dropped.extend(rejected);
+        }
+
+        dropped
+    }
+
+    /// Apply new per-broker limits now and return the resulting diff.
+    pub fn apply_limits(&mut self, limits: BrokerLimits) -> PlanDto {
+        let before = self.desired_keys();
+        self.set_limits(limits);
+        let rejected = self.enforce_broker_limits();
+        self.reconcile(before, rejected)
     }
 
     pub fn master(&self) -> Option<&MemoryMaster> {
@@ -455,38 +637,8 @@ impl MarketData {
     /// Their live LTP drives MTM/P&L in the UI without re-polling the broker.
     pub fn set_position_keys(&mut self, keys: Vec<SymbolKey>) -> PlanDto {
         let before = self.desired_keys();
-        let chain_keys: BTreeSet<SymbolKey> = self
-            .chains
-            .values()
-            .flat_map(|group| group.iter().cloned())
-            .collect();
-        let base = self
-            .watch
-            .active()
-            .union(&self.groups)
-            .chain(self.index_groups.iter())
-            .chain(chain_keys.iter())
-            .count();
-        let available = MAX_TOTAL_SUBSCRIPTIONS.saturating_sub(base);
-        let mut accepted = BTreeSet::new();
-        let mut rejected = Vec::new();
-        let mut new_keys = 0usize;
-        for key in keys {
-            if self.watch.active().contains(&key)
-                || self.groups.contains(&key)
-                || self.index_groups.contains(&key)
-                || chain_keys.contains(&key)
-            {
-                accepted.insert(key);
-            } else if new_keys < available {
-                accepted.insert(key);
-                new_keys += 1;
-            } else {
-                rejected.push(key);
-            }
-        }
-        self.positions = accepted;
-        rejected.extend(self.clamp_chains());
+        self.positions = keys.into_iter().collect();
+        let rejected = self.enforce_broker_limits();
         self.reconcile(before, rejected)
     }
 
@@ -521,79 +673,21 @@ impl MarketData {
 
     /// Replace the group-card subscription set.
     ///
-    /// Group members that are also in the active watch or chain are free; the
-    /// remaining slots are taken up to the global 100-instrument budget. Excess
-    /// keys are reported in the plan rather than silently growing the socket.
+    /// Group keys share the per-broker budgets with the watch list, positions and
+    /// chains; the post-mutation clamp keeps the higher-priority sets intact.
     pub fn set_group_keys(&mut self, keys: Vec<SymbolKey>) -> PlanDto {
         let before = self.desired_keys();
-        let chain_keys: BTreeSet<SymbolKey> = self
-            .chains
-            .values()
-            .flat_map(|group| group.iter().cloned())
-            .collect();
-        let base = self
-            .watch
-            .active()
-            .union(&self.groups)
-            .chain(self.index_groups.iter())
-            .chain(self.positions.iter())
-            .chain(chain_keys.iter())
-            .count();
-        let available = MAX_TOTAL_SUBSCRIPTIONS.saturating_sub(base);
-
-        let mut accepted: BTreeSet<SymbolKey> = BTreeSet::new();
-        let mut rejected: Vec<SymbolKey> = Vec::new();
-        for key in keys {
-            if self.watch.active().contains(&key)
-                || chain_keys.contains(&key)
-                || accepted.len() < available
-            {
-                accepted.insert(key);
-            } else {
-                rejected.push(key);
-            }
-        }
-        self.groups = accepted;
-        // Group growth can push chain groups over the budget.
-        rejected.extend(self.clamp_chains());
+        self.groups = keys.into_iter().collect();
+        let rejected = self.enforce_broker_limits();
         self.reconcile(before, rejected)
     }
 
     /// Replace the Index-tab card subscription set. Index groups are independent
-    /// from Stocks groups in the UI but share the same global budget.
+    /// from Stocks groups in the UI but share the same per-broker budgets.
     pub fn set_index_group_keys(&mut self, keys: Vec<SymbolKey>) -> PlanDto {
         let before = self.desired_keys();
-        let chain_keys: BTreeSet<SymbolKey> = self
-            .chains
-            .values()
-            .flat_map(|group| group.iter().cloned())
-            .collect();
-        let base = self
-            .watch
-            .active()
-            .union(&self.groups)
-            .chain(self.index_groups.iter())
-            .chain(self.positions.iter())
-            .chain(chain_keys.iter())
-            .count();
-        let available = MAX_TOTAL_SUBSCRIPTIONS.saturating_sub(base);
-
-        let mut accepted: BTreeSet<SymbolKey> = BTreeSet::new();
-        let mut rejected: Vec<SymbolKey> = Vec::new();
-        for key in keys {
-            if self.watch.active().contains(&key)
-                || self.groups.contains(&key)
-                || self.index_groups.contains(&key)
-                || chain_keys.contains(&key)
-                || accepted.len() < available
-            {
-                accepted.insert(key);
-            } else {
-                rejected.push(key);
-            }
-        }
-        self.index_groups = accepted;
-        rejected.extend(self.clamp_chains());
+        self.index_groups = keys.into_iter().collect();
+        let rejected = self.enforce_broker_limits();
         self.reconcile(before, rejected)
     }
 
@@ -604,6 +698,8 @@ impl MarketData {
         let subscribe: Vec<SymbolKey> = after.difference(&before).cloned().collect();
         let unsubscribe: Vec<SymbolKey> = before.difference(&after).cloned().collect();
         self.book.retain_keys(&after);
+        // Routes are only meaningful for keys still in a subscription set.
+        self.routes.retain(|key, _| after.contains(key));
         PlanDto {
             subscribe: subscribe.iter().map(|k| k.as_wire()).collect(),
             unsubscribe: unsubscribe.iter().map(|k| k.as_wire()).collect(),
@@ -617,40 +713,19 @@ impl MarketData {
     pub fn set_watch(&mut self, keys: Vec<SymbolKey>) -> PlanDto {
         let before = self.desired_keys();
         let target: BTreeSet<SymbolKey> = keys.into_iter().collect();
+        // Accept the whole target first, then let the per-broker clamp choose
+        // which keys survive. Capping by the total count here would skew the
+        // result towards whichever exchange sorts first.
+        let restore_max = self.watch.max();
+        self.watch.set_max(target.len().max(restore_max));
         let (_accepted, mut rejected) = self.watch.replace(&target);
-        // Growing the watch list can push chain groups over the global budget.
-        rejected.extend(self.clamp_chains());
+        rejected.extend(self.enforce_broker_limits());
+        self.watch.set_max(self.limits.total());
         self.reconcile(before, rejected)
     }
 
-    /// Trim all chain groups so the union stays within
-    /// [`MAX_TOTAL_SUBSCRIPTIONS`]. Existing groups keep their first keys; later
-    /// groups yield first. Returns the dropped keys.
-    fn clamp_chains(&mut self) -> Vec<SymbolKey> {
-        let base = self
-            .watch
-            .active()
-            .union(&self.groups)
-            .chain(self.index_groups.iter())
-            .chain(self.positions.iter())
-            .count();
-        let mut available = MAX_TOTAL_SUBSCRIPTIONS.saturating_sub(base);
-        let mut dropped: Vec<SymbolKey> = Vec::new();
-        for group in self.chains.values_mut() {
-            if group.len() <= available {
-                available -= group.len();
-                continue;
-            }
-            let keep: BTreeSet<SymbolKey> = group.iter().take(available).cloned().collect();
-            dropped.extend(group.difference(&keep).cloned());
-            *group = keep;
-            available = 0;
-        }
-        dropped
-    }
-
     /// Replace one chain tab's subscription group. Other pinned chains stay
-    /// intact; only the remaining global budget is used by this group.
+    /// intact; only the remaining per-broker budget is used by this group.
     pub fn set_chain(&mut self, chain_id: &str, keys: Vec<SymbolKey>) -> PlanDto {
         let before = self.desired_keys();
         // Preserve the caller's order: `chain_window` returns the ATM-nearest
@@ -662,7 +737,7 @@ impl MarketData {
             .collect();
 
         // Keys already subscribed elsewhere are free; only new keys consume
-        // the global budget.
+        // their effective broker's budget.
         let mut free_keys: BTreeSet<SymbolKey> = self
             .watch
             .active()
@@ -676,9 +751,7 @@ impl MarketData {
                 free_keys.extend(group.iter().cloned());
             }
         }
-        let available = self
-            .chain_limit
-            .min(MAX_TOTAL_SUBSCRIPTIONS.saturating_sub(free_keys.len()));
+        let mut usage = self.usage_of(free_keys.iter());
 
         let mut accepted: BTreeSet<SymbolKey> = BTreeSet::new();
         let mut rejected: Vec<SymbolKey> = Vec::new();
@@ -686,7 +759,11 @@ impl MarketData {
         for key in target {
             if free_keys.contains(&key) {
                 accepted.insert(key);
-            } else if new_keys < available {
+                continue;
+            }
+            let broker = self.broker_of(&key);
+            if usage.count(broker) < self.limits.limit(broker) && new_keys < self.chain_limit {
+                usage.add(broker);
                 accepted.insert(key);
                 new_keys += 1;
             } else {
@@ -700,9 +777,10 @@ impl MarketData {
                 requested = rejected.len() + self.chains[chain_id].len(),
                 accepted = self.chains[chain_id].len(),
                 dropped = rejected.len(),
-                "option chain request clamped to the subscription budget"
+                "option chain request clamped to the per-broker subscription budget"
             );
         }
+        rejected.extend(self.enforce_broker_limits());
         self.reconcile(before, rejected)
     }
 
@@ -776,6 +854,7 @@ impl MarketData {
     }
 
     pub fn status(&mut self, now: Instant) -> StatusDto {
+        let usage = self.usage_of(self.desired_keys().iter());
         StatusDto {
             source: self.source,
             connected: self.connected,
@@ -785,7 +864,11 @@ impl MarketData {
             watched: self.market_watch_keys().len(),
             watch_limit: self.watch.max(),
             subscribed: self.subscribed_len(),
-            subscription_limit: MAX_TOTAL_SUBSCRIPTIONS,
+            subscription_limit: self.limits.total(),
+            subscribed_shoonya: usage.shoonya,
+            subscribed_kite: usage.kite,
+            limit_shoonya: self.limits.shoonya,
+            limit_kite: self.limits.kite,
             frames_total: self.frames_total,
             frames_error: self.frames_error,
             frames_per_sec: self.rate.per_sec(now),
