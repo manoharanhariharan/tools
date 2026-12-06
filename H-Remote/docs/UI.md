@@ -127,16 +127,20 @@ features/session/
                             theme-aware surfaces, grid/snap
                             layouts (including 4-screen presets), focus/full-screen,
                             context menus, close-all; standalone in the shared
-                            `sessions` window. F11 toggles native immersive
+                            `sessions` window. In grid mode every internal gutter is
+                            a draggable splitter (arrow keys nudge, double-click
+                            resets) and pane proportions survive layout switches
+                            for the life of the workspace. F11 toggles native immersive
                             full screen: the session fills every rim with no
-                            padding or pane chrome, the header hides, and moving
-                            the pointer to the top 10 px reveals it again.
+                            padding or pane chrome, splitters hide, the header hides,
+                            and moving the pointer to the top 10 px reveals it again.
   SessionPane.svelte        one theme-aware session surface: RDP/VNC frames,
                             process state, VNC pointer/keyboard/special keys, resize
   FileBrowser.svelte        SFTP/FTP listing, path navigation, transfers
   AvailabilityDialog.svelte reachability status, latency, 5 s countdown
   SessionDisplayDialog.svelte fixed resolution, 1–4 virtual monitors, fit reset
-  layouts.ts                snap presets + auto layout + validation
+  layouts.ts                snap presets + auto layout + validation, seam
+                            track resizing (pixel-clamped weights)
   vnc.ts                    browser → X11 keycode/button/coordinate mapping
 state/sessions.svelte.ts    tabs, frames, visibility polling, layout/button
                             settings, activation, shared-window hosting, teardown

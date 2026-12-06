@@ -1,11 +1,10 @@
 use core::sync::atomic::{AtomicBool, Ordering};
-use core::time::Duration;
 use std::borrow::Cow;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
 
-use cpal::traits::{DeviceTrait as _, HostTrait as _};
+use cpal::traits::{DeviceTrait as _, HostTrait as _, StreamTrait as _};
 use cpal::{SampleFormat, Stream, StreamConfig};
 use ironrdp_error::bail;
 use ironrdp_rdpsnd::client::RdpsndClientHandler;
@@ -247,8 +246,23 @@ impl DecodeStream {
                 None,
             )
             .map_err(|e| {
-                RdpsndNativeError::new("building cpal output stream", RdpsndNativeErrorKind::StreamBuild).with_source(e)
+                RdpsndNativeError::new(
+                    "building cpal output stream",
+                    RdpsndNativeErrorKind::StreamBuild,
+                )
+                .with_source(e)
             })?;
+
+        // cpal builds every stream paused. Without this the RDPSND channel
+        // negotiates and receives audio while nothing is ever rendered, which
+        // is the "connected but silent" failure mode this fork fixes.
+        stream.play().map_err(|e| {
+            RdpsndNativeError::new(
+                "starting cpal output stream",
+                RdpsndNativeErrorKind::StreamBuild,
+            )
+            .with_source(e)
+        })?;
 
         Ok(Self {
             _dec_thread: dec_thread,
@@ -276,32 +290,38 @@ impl RxBuffer {
         }
     }
 
+    /// Fills `data` with queued PCM, padding the tail with silence.
+    ///
+    /// This runs on cpal's realtime output callback, so it must never block:
+    /// a blocking `recv` here stalls the device thread for as long as the
+    /// remote side stays quiet. When no packet is queued we emit silence and
+    /// let the next callback pick up the stream again.
     fn fill(&mut self, data: &mut [u8]) {
         let mut filled = 0;
 
         while filled < data.len() {
             if self.last.is_none() {
-                match self.receiver.recv_timeout(Duration::from_millis(4000)) {
+                match self.receiver.try_recv() {
                     Ok(rx) => {
-                        debug!(rx.len = rx.len());
+                        trace!(rx.len = rx.len(), "Playback buffer received");
                         self.last = Some(rx);
+                        self.idx = 0;
                     }
-                    Err(error) => {
-                        warn!(%error);
+                    Err(TryRecvError::Empty | TryRecvError::Disconnected) => {
+                        data[filled..].fill(0);
+                        trace!("Playback rx underrun");
+                        return;
                     }
                 }
             }
 
-            let Some(ref last) = self.last else {
-                trace!("Playback rx underrun");
+            let Some(last) = self.last.as_ref() else {
+                data[filled..].fill(0);
                 return;
             };
 
-            #[expect(clippy::arithmetic_side_effects)]
             while self.idx < last.len() && filled < data.len() {
                 data[filled] = last[self.idx];
-                assert!(filled < usize::MAX);
-                assert!(self.idx < usize::MAX);
                 filled += 1;
                 self.idx += 1;
             }
@@ -312,5 +332,72 @@ impl RxBuffer {
                 self.idx = 0;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn underrun_emits_silence_without_blocking() {
+        let (_tx, rx) = channel();
+        let mut buffer = RxBuffer::new(rx);
+        let mut data = [0xAAu8; 16];
+        let started = Instant::now();
+        buffer.fill(&mut data);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "fill must not block the realtime audio callback"
+        );
+        assert_eq!(data, [0u8; 16]);
+    }
+
+    #[test]
+    fn partial_packet_is_completed_with_silence() {
+        let (tx, rx) = channel();
+        let mut buffer = RxBuffer::new(rx);
+        tx.send(vec![1, 2, 3, 4]).expect("send packet");
+        let mut data = [0xAAu8; 8];
+        buffer.fill(&mut data);
+        assert_eq!(&data[..4], &[1, 2, 3, 4]);
+        assert_eq!(&data[4..], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn leftover_bytes_continue_in_the_next_callback() {
+        let (tx, rx) = channel();
+        let mut buffer = RxBuffer::new(rx);
+        tx.send(vec![1, 2, 3, 4, 5, 6]).expect("send packet");
+        let mut first = [0u8; 4];
+        buffer.fill(&mut first);
+        assert_eq!(first, [1, 2, 3, 4]);
+        let mut second = [0u8; 4];
+        buffer.fill(&mut second);
+        assert_eq!(&second[..2], &[5, 6]);
+        assert_eq!(&second[2..], &[0, 0]);
+    }
+
+    #[test]
+    fn queued_packets_are_drained_in_order() {
+        let (tx, rx) = channel();
+        let mut buffer = RxBuffer::new(rx);
+        tx.send(vec![1, 2]).expect("send first packet");
+        tx.send(vec![3, 4]).expect("send second packet");
+        let mut data = [0u8; 4];
+        buffer.fill(&mut data);
+        assert_eq!(data, [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn disconnected_sender_falls_back_to_silence() {
+        let (tx, rx) = channel();
+        let mut buffer = RxBuffer::new(rx);
+        drop(tx);
+        let mut data = [0xAAu8; 4];
+        buffer.fill(&mut data);
+        assert_eq!(data, [0u8; 4]);
     }
 }

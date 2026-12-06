@@ -118,6 +118,10 @@ context-menu entry:
 - Audio is played through the native `cpal` backend. PCM is decoded by default;
   Opus is not compiled in because the vendored `ironrdp-rdpsnd-native` copy
   disables its bundled-CMake feature to keep builds toolchain-independent.
+- The vendored backend starts the `cpal` output stream explicitly (`Stream::play`)
+  and never blocks the realtime callback: an empty queue emits silence and the
+  next packet resumes playback. Without that, the channel negotiates, buffers
+  arrive, and the session stays silent.
 - The setting is available in the server editor and is applied after imported
   `.rdp` properties, so the plan stays authoritative.
 

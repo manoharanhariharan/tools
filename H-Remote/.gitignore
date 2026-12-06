@@ -1,5 +1,7 @@
 # Rust
 /target/
+/vendor/ironrdp-rdpsnd-native/target/
+/vendor/ironrdp-rdpsnd-native/Cargo.lock
 **/*.rs.bk
 *.pdb
 

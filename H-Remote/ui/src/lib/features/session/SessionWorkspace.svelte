@@ -14,7 +14,17 @@
   import { dialogs } from "../../state/dialogs.svelte";
   import { sessions } from "../../state/sessions.svelte";
   import SessionPane from "./SessionPane.svelte";
-  import { availableLayouts, isLayoutValid, resolveLayout } from "./layouts";
+  import {
+    availableLayouts,
+    defaultTracks,
+    isLayoutValid,
+    MIN_TRACK_PX,
+    resolveLayout,
+    resizeTracks,
+    SEAM_GAP,
+    seamFraction,
+  } from "./layouts";
+  import type { TrackSizes } from "./layouts";
 
   interface Props {
     /** True when this component owns a dedicated session window. */
@@ -35,6 +45,20 @@
   let windowControlsReady = $state(false);
   let windowResizeUnlisten: (() => void) | undefined;
   let windowDisposed = false;
+  let panes = $state<HTMLDivElement | null>(null);
+  let trackSizes = $state<Record<string, TrackSizes>>({});
+  let seamDrag = $state<SeamDrag | null>(null);
+
+  type Axis = "columns" | "rows";
+  interface SeamDrag {
+    axis: Axis;
+    index: number;
+    pointerId: number;
+    start: number;
+    startTracks: number[];
+    availablePx: number;
+    element: HTMLElement;
+  }
 
   const sessionsInWorkspace = $derived(sessions.sessions);
   const active = $derived(
@@ -56,8 +80,35 @@
   const layout = $derived(
     resolveLayout(sessions.layout, sessionsInWorkspace.length),
   );
-  const gridStyle = $derived(
-    `display:grid;grid-template-columns:repeat(${layout.columns},minmax(0,1fr));grid-template-rows:repeat(${layout.rows},minmax(0,1fr));gap:${fullscreen ? 0 : 6}px;height:100%;`,
+  const trackKey = $derived(
+    `${layout.id}:${layout.columns}x${layout.rows}:${sessionsInWorkspace.length}`,
+  );
+  const tracks = $derived(trackSizes[trackKey] ?? defaultTracks(layout));
+  const gridStyle = $derived.by(() => {
+    if (!gridActive) {
+      return "display:grid;grid-template-columns:1fr;grid-template-rows:1fr;height:100%;";
+    }
+    const columns = tracks.columns
+      .map((weight) => `${weight.toFixed(4)}fr`)
+      .join(" ");
+    const rows = tracks.rows.map((weight) => `${weight.toFixed(4)}fr`).join(" ");
+    return `display:grid;grid-template-columns:${columns};grid-template-rows:${rows};gap:${fullscreen ? 0 : SEAM_GAP}px;height:100%;`;
+  });
+  const columnSeams = $derived(
+    layout.columns > 1
+      ? Array.from({ length: layout.columns - 1 }, (_, index) => ({
+          index,
+          fraction: seamFraction(tracks.columns, index),
+        }))
+      : [],
+  );
+  const rowSeams = $derived(
+    layout.rows > 1
+      ? Array.from({ length: layout.rows - 1 }, (_, index) => ({
+          index,
+          fraction: seamFraction(tracks.rows, index),
+        }))
+      : [],
   );
 
   onMount(() => {
@@ -123,6 +174,7 @@
 
   onDestroy(() => {
     windowDisposed = true;
+    seamDrag = null;
     if (onKeydown) {
       window.removeEventListener("keydown", onKeydown);
     }
@@ -450,6 +502,104 @@
     }
     return `grid-column:${cell.column + 1} / span ${cell.spanX};grid-row:${cell.row + 1} / span ${cell.spanY};`;
   }
+
+  function seamAvailablePx(axis: Axis): number {
+    const rect = panes?.getBoundingClientRect();
+    if (!rect) {
+      return 0;
+    }
+    const count = axis === "columns" ? layout.columns : layout.rows;
+    const size = axis === "columns" ? rect.width : rect.height;
+    return Math.max(0, size - SEAM_GAP * Math.max(0, count - 1));
+  }
+
+  function commitTracks(axis: Axis, weights: number[]): void {
+    trackSizes = {
+      ...trackSizes,
+      [trackKey]: { ...tracks, [axis]: weights },
+    };
+  }
+
+  function beginSeamDrag(axis: Axis, index: number, event: PointerEvent): void {
+    if (event.button !== 0) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    const element = event.currentTarget as HTMLElement;
+    element.setPointerCapture?.(event.pointerId);
+    seamDrag = {
+      axis,
+      index,
+      pointerId: event.pointerId,
+      start: axis === "columns" ? event.clientX : event.clientY,
+      startTracks: [...tracks[axis]],
+      availablePx: seamAvailablePx(axis),
+      element,
+    };
+  }
+
+  function moveSeam(event: PointerEvent): void {
+    const drag = seamDrag;
+    if (!drag || event.pointerId !== drag.pointerId) {
+      return;
+    }
+    event.preventDefault();
+    const delta =
+      (drag.axis === "columns" ? event.clientX : event.clientY) - drag.start;
+    commitTracks(
+      drag.axis,
+      resizeTracks(
+        drag.startTracks,
+        drag.index,
+        delta,
+        drag.availablePx,
+        MIN_TRACK_PX,
+      ),
+    );
+  }
+
+  function endSeam(event: PointerEvent): void {
+    const drag = seamDrag;
+    if (!drag || event.pointerId !== drag.pointerId) {
+      return;
+    }
+    drag.element.releasePointerCapture?.(event.pointerId);
+    seamDrag = null;
+  }
+
+  function nudgeSeam(axis: Axis, index: number, event: KeyboardEvent): void {
+    const step = event.shiftKey ? 48 : 16;
+    const decrease = axis === "columns" ? "ArrowLeft" : "ArrowUp";
+    const increase = axis === "columns" ? "ArrowRight" : "ArrowDown";
+    if (event.key !== decrease && event.key !== increase) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    commitTracks(
+      axis,
+      resizeTracks(
+        tracks[axis],
+        index,
+        event.key === decrease ? -step : step,
+        seamAvailablePx(axis),
+        MIN_TRACK_PX,
+      ),
+    );
+  }
+
+  function resetTracks(): void {
+    const next = { ...trackSizes };
+    delete next[trackKey];
+    trackSizes = next;
+  }
+
+  function seamStyle(axis: Axis, index: number, fraction: number): string {
+    const count = axis === "columns" ? layout.columns : layout.rows;
+    const offset = `calc((100% - ${SEAM_GAP * Math.max(0, count - 1)}px) * ${fraction.toFixed(6)} + ${SEAM_GAP * index + SEAM_GAP / 2}px - 5px)`;
+    return axis === "columns" ? `left:${offset};` : `top:${offset};`;
+  }
 </script>
 
 <section
@@ -699,7 +849,9 @@
     {:else}
       <div
         class="panes"
-        style={gridActive ? gridStyle : "display:grid;grid-template-columns:1fr;grid-template-rows:1fr;height:100%;"}
+        class:dragging={seamDrag !== null}
+        bind:this={panes}
+        style={gridStyle}
       >
         {#if gridActive}
           {#each sessionsInWorkspace as session, index (session.id)}
@@ -712,6 +864,61 @@
               />
             </div>
           {/each}
+          {#if !fullscreen}
+            {#each columnSeams as seam (seam.index)}
+              <!-- A focusable separator is the ARIA window-splitter pattern. -->
+              <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+              <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+              <div
+                class="seam vertical"
+                class:active={seamDrag?.axis === "columns" &&
+                  seamDrag.index === seam.index}
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize session columns"
+                aria-valuemin="0"
+                aria-valuemax="100"
+                aria-valuenow={Math.round(seam.fraction * 100)}
+                tabindex="0"
+                title="Drag to resize · double-click to reset"
+                style={seamStyle("columns", seam.index, seam.fraction)}
+                onpointerdown={(event) =>
+                  beginSeamDrag("columns", seam.index, event)}
+                onpointermove={moveSeam}
+                onpointerup={endSeam}
+                onpointercancel={endSeam}
+                onkeydown={(event) =>
+                  nudgeSeam("columns", seam.index, event)}
+                ondblclick={resetTracks}
+              ></div>
+            {/each}
+            {#each rowSeams as seam (seam.index)}
+              <!-- A focusable separator is the ARIA window-splitter pattern. -->
+              <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+              <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+              <div
+                class="seam horizontal"
+                class:active={seamDrag?.axis === "rows" &&
+                  seamDrag.index === seam.index}
+                role="separator"
+                aria-orientation="horizontal"
+                aria-label="Resize session rows"
+                aria-valuemin="0"
+                aria-valuemax="100"
+                aria-valuenow={Math.round(seam.fraction * 100)}
+                tabindex="0"
+                title="Drag to resize · double-click to reset"
+                style={seamStyle("rows", seam.index, seam.fraction)}
+                onpointerdown={(event) =>
+                  beginSeamDrag("rows", seam.index, event)}
+                onpointermove={moveSeam}
+                onpointerup={endSeam}
+                onpointercancel={endSeam}
+                onkeydown={(event) => nudgeSeam("rows", seam.index, event)}
+                ondblclick={resetTracks}
+              ></div>
+            {/each}
+          {/if}
         {:else}
           {@const shown = focused ?? active}
           {#if shown}
@@ -980,6 +1187,64 @@
   .panes {
     flex: 1;
     min-height: 0;
+    position: relative;
+  }
+
+  .panes.dragging {
+    user-select: none;
+  }
+
+  /* The gutter between panes doubles as a drag handle: the hit area is wider
+     than the visual gap, and the divider only lights up on hover, focus or
+     while dragging so idle grids stay calm. */
+  .seam {
+    position: absolute;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    touch-action: none;
+  }
+
+  .seam.vertical {
+    top: 0;
+    width: 10px;
+    height: 100%;
+    cursor: col-resize;
+  }
+
+  .seam.horizontal {
+    left: 0;
+    width: 100%;
+    height: 10px;
+    cursor: row-resize;
+  }
+
+  .seam::before {
+    content: "";
+    border-radius: 2px;
+    background: transparent;
+    transition: background 120ms ease;
+  }
+
+  .seam.vertical::before {
+    width: 2px;
+    height: 100%;
+  }
+
+  .seam.horizontal::before {
+    width: 100%;
+    height: 2px;
+  }
+
+  .seam:hover::before,
+  .seam:focus-visible::before,
+  .seam.active::before {
+    background: color-mix(in srgb, var(--hr-accent-mid) 72%, transparent);
+  }
+
+  .seam:focus-visible {
+    outline: none;
   }
 
   .cell {

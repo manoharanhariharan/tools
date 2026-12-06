@@ -2,8 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   availableLayouts,
   autoLayout,
+  defaultTracks,
   isLayoutValid,
+  resizeTracks,
   resolveLayout,
+  seamFraction,
 } from "./layouts";
 
 function cells(layout: ReturnType<typeof autoLayout>): number {
@@ -71,5 +74,58 @@ describe("session grid layouts", () => {
     const top = resolveLayout("3-top", 3);
     expect(top.cells[0]).toMatchObject({ spanX: 2 });
     expect(isLayoutValid(top)).toBe(true);
+  });
+});
+
+describe("session grid seams", () => {
+  it("starts with equal tracks for every layout", () => {
+    const tracks = defaultTracks(resolveLayout("4-grid", 4));
+    expect(tracks.columns).toEqual([1, 1]);
+    expect(tracks.rows).toEqual([1, 1]);
+    expect(defaultTracks(autoLayout(6)).columns).toHaveLength(3);
+  });
+
+  it("moves the seam by the dragged delta in pixels", () => {
+    const next = resizeTracks([1, 1], 0, 100, 1000, 120);
+    expect(next[0]).toBeCloseTo(600);
+    expect(next[1]).toBeCloseTo(400);
+    expect(next[0] + next[1]).toBeCloseTo(1000);
+  });
+
+  it("clamps both sides to the minimum pane size", () => {
+    const next = resizeTracks([1, 1], 0, 5000, 1000, 120);
+    expect(next[0]).toBeCloseTo(880);
+    expect(next[1]).toBeCloseTo(120);
+    const back = resizeTracks([1, 1], 0, -5000, 1000, 120);
+    expect(back[0]).toBeCloseTo(120);
+    expect(back[1]).toBeCloseTo(880);
+  });
+
+  it("keeps tracks outside the dragged pair untouched", () => {
+    const next = resizeTracks([1, 1, 1], 1, 100, 1200, 100);
+    expect(next[0]).toBeCloseTo(400);
+    expect(next[1]).toBeCloseTo(500);
+    expect(next[2]).toBeCloseTo(300);
+  });
+
+  it("ignores invalid seams and unmeasured grids", () => {
+    expect(resizeTracks([1, 1], 1, 100, 1000)).toEqual([1, 1]);
+    expect(resizeTracks([1, 1], -1, 100, 1000)).toEqual([1, 1]);
+    expect(resizeTracks([1, 1], 0, 100, 0)).toEqual([1, 1]);
+    expect(resizeTracks([1, 1], 0, Number.NaN, 1000)).toEqual([1, 1]);
+  });
+
+  it("never produces NaN when the pair is narrower than two minimums", () => {
+    const next = resizeTracks([1, 1], 0, 100, 100, 120);
+    expect(next.every((value) => Number.isFinite(value))).toBe(true);
+    expect(next[0]).toBeCloseTo(50);
+    expect(next[1]).toBeCloseTo(50);
+  });
+
+  it("reports the seam position as a fraction of the content box", () => {
+    expect(seamFraction([1, 1], 0)).toBeCloseTo(0.5);
+    expect(seamFraction([3, 1], 0)).toBeCloseTo(0.75);
+    expect(seamFraction([1, 1], 1)).toBe(0);
+    expect(seamFraction([], 0)).toBe(0);
   });
 });

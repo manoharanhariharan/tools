@@ -21,9 +21,11 @@ stubs.
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
+# Patched RDPSND fork (kept out of the workspace so upstream lints stay advisory)
+cargo test --manifest-path vendor/ironrdp-rdpsnd-native/Cargo.toml
 
 npm run check              # svelte-check (0 errors required)
-npm test                   # Vitest, 97 tests
+npm test                   # Vitest, 122 tests
 npm run test:e2e           # Playwright, 16 tests
 npm run check:i18n         # literal keys exist in en-US
 npm run check:traceability # all P0–P8 IDs documented

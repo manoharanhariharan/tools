@@ -52,7 +52,6 @@ opus = [
 [lib]
 name = "ironrdp_rdpsnd_native"
 path = "src/lib.rs"
-test = false
 doctest = false
 
 [[example]]

@@ -332,3 +332,77 @@ export function isLayoutValid(layout: GridLayout): boolean {
   }
   return true;
 }
+
+/** Gap in CSS pixels between grid panes outside immersive full screen. */
+export const SEAM_GAP = 6;
+
+/** Smallest pane edge a seam drag may leave, in CSS pixels. */
+export const MIN_TRACK_PX = 120;
+
+export interface TrackSizes {
+  columns: number[];
+  rows: number[];
+}
+
+/** Equal tracks for a layout; used as the reset state for every seam. */
+export function defaultTracks(layout: GridLayout): TrackSizes {
+  return {
+    columns: Array.from({ length: Math.max(1, layout.columns) }, () => 1),
+    rows: Array.from({ length: Math.max(1, layout.rows) }, () => 1),
+  };
+}
+
+/**
+ * Moves the seam between `tracks[index]` and `tracks[index + 1]` by
+ * `deltaPx` and returns the new weights.
+ *
+ * Weights are pixel-equivalents measured against `availablePx` (the grid
+ * content box minus its gaps). They are used as CSS `fr` values, so panes keep
+ * their proportions when the window is resized. Tracks outside the dragged
+ * pair are untouched, and neither side is allowed below `minPx` unless the
+ * pair itself is narrower than two minimums.
+ */
+export function resizeTracks(
+  tracks: number[],
+  index: number,
+  deltaPx: number,
+  availablePx: number,
+  minPx = MIN_TRACK_PX,
+): number[] {
+  if (
+    index < 0 ||
+    index + 1 >= tracks.length ||
+    !Number.isFinite(availablePx) ||
+    availablePx <= 0 ||
+    !Number.isFinite(deltaPx)
+  ) {
+    return [...tracks];
+  }
+  const total = tracks.reduce((sum, value) => sum + value, 0);
+  if (!(total > 0)) {
+    return [...tracks];
+  }
+  const sizes = tracks.map((value) => (value / total) * availablePx);
+  const pair = sizes[index] + sizes[index + 1];
+  const limit = Math.min(Math.max(0, minPx), pair / 2);
+  const left = Math.min(Math.max(sizes[index] + deltaPx, limit), pair - limit);
+  const next = [...sizes];
+  next[index] = left;
+  next[index + 1] = pair - left;
+  return next;
+}
+
+/** Fraction of the content box that ends at the seam after `index`. */
+export function seamFraction(tracks: number[], index: number): number {
+  if (index < 0 || index >= tracks.length - 1) {
+    return 0;
+  }
+  const total = tracks.reduce((sum, value) => sum + value, 0);
+  if (!(total > 0)) {
+    return 0;
+  }
+  const prefix = tracks
+    .slice(0, index + 1)
+    .reduce((sum, value) => sum + value, 0);
+  return prefix / total;
+}
