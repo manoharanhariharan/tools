@@ -3,7 +3,11 @@ resolver = "2"
 # The pinned RDPSND fork is patched in below and tested from its own manifest
 # (`cargo test --manifest-path vendor/ironrdp-rdpsnd-native/Cargo.toml`), so it
 # stays outside the workspace's lint/test targets.
-exclude = ["vendor/ironrdp-rdpsnd-native"]
+exclude = [
+    "vendor/ironrdp-rdpsnd-native",
+    "vendor/ironrdp-client",
+    "vendor/ironrdp-cliprdr-native",
+]
 members = [
     "crates/hr-core",
     "crates/hr-domain",
@@ -32,6 +36,14 @@ authors = ["H-Remote contributors"]
 # available in every build environment. The vendored copy defaults to PCM-only
 # audio so `ironrdp-client/sound` can be enabled deterministically.
 ironrdp-rdpsnd-native = { path = "vendor/ironrdp-rdpsnd-native" }
+# `ironrdp-client` gains a clipboard-factory injection point: the Windows
+# clipboard monitor needs a Win32 message pump, so H-Remote runs it on its own
+# thread instead of the Tokio worker the stock `run()` would use.
+ironrdp-client = { path = "vendor/ironrdp-client" }
+# The monitor window is hidden and never "active", so upstream's activation
+# gate silently dropped every local clipboard change. The fork filters echo
+# loops by clipboard ownership instead.
+ironrdp-cliprdr-native = { path = "vendor/ironrdp-cliprdr-native" }
 
 [workspace.dependencies]
 hr-core = { path = "crates/hr-core" }

@@ -136,6 +136,21 @@ async fn run_client(
     let (output_tx, mut output_rx) = tokio::sync::mpsc::channel(16);
     let client = RdpClient::new(config, output_tx);
     let input = client.input_sender();
+    // Windows clipboard redirection needs a dedicated Win32 message pump. The
+    // monitor thread owns the hidden clipboard window and injects its backend;
+    // a failure here must not stop the session.
+    #[cfg(windows)]
+    let (client, _clipboard_monitor) = if plan.redirect.clipboard {
+        match crate::clipboard::ClipboardMonitor::start(input.clone()) {
+            Ok((monitor, factory)) => (client.with_clipboard_factory(factory), Some(monitor)),
+            Err(error) => {
+                tracing::warn!(%error, "clipboard redirection unavailable for this session");
+                (client, None)
+            }
+        }
+    } else {
+        (client, None)
+    };
     let mut task = Box::pin(client.run());
     let mut announced = false;
     // Tracks keyboard/mouse state so press/release and button masks stay

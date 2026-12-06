@@ -7,6 +7,8 @@
 //! - [`backend`] drives IronRDP; [`mstsc`] is the external Windows fallback.
 
 pub mod backend;
+#[cfg(windows)]
+pub mod clipboard;
 pub mod frames;
 pub mod manager;
 pub mod mstsc;

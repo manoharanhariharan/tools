@@ -125,6 +125,30 @@ context-menu entry:
 - The setting is available in the server editor and is applied after imported
   `.rdp` properties, so the plan stays authoritative.
 
+## Clipboard
+
+- Embedded sessions enable the CLIPRDR channel when the server's **Clipboard
+  redirection** toggle is on (`redirectclipboard:i:1`); turning it off leaves
+  the channel unattached.
+- On Windows the clipboard monitor runs on its own `hremote-clipboard` thread
+  with a Win32 message loop. `WinClipboard` owns a hidden window, and Windows
+  only dispatches that window's messages on the thread that created it; the RDP
+  engine runs on a Tokio worker that never pumps Win32 messages, so the monitor
+  builds the backend and injects its factory into the client
+  (`RdpClient::with_clipboard_factory`).
+- Local clipboard changes are always announced to the session. Echoes are
+  filtered by clipboard ownership: data written into the local clipboard by the
+  remote side is owned by the monitor window and is not sent back.
+- Remote→local data is installed as delay-rendered formats; the bytes are
+  requested from the server when a local application actually pastes, and the
+  monitor thread never blocks the RDP engine.
+- The behaviour lives in two small forks: `vendor/ironrdp-client` (factory
+  injection point) and `vendor/ironrdp-cliprdr-native` (owner-based echo filter
+  instead of the hidden window's always-true "active" gate, and destroying the
+  hidden window so its subclass context is freed).
+- Clipboard redirection on Linux and macOS still resolves to IronRDP's stub
+  backend, so there is no OS clipboard bridge there yet.
+
 ## Handshake and compression notes
 
 - Bulk (MPPC/XCRUSH) compression is deliberately disabled. `ironrdp-client` 0.1

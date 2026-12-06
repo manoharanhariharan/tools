@@ -1007,6 +1007,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "clipboard-win"
+version = "5.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b76efc7832e7f5d7c01ab24ca5cd8041a47dd58e2f6054bfb53a815a2b4bf6f"
+dependencies = [
+ "error-code",
+]
+
+[[package]]
 name = "cmake"
 version = "0.1.58"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1153,7 +1162,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
- "windows 0.59.0",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -2045,6 +2054,12 @@ dependencies = [
  "libc",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "error-code"
+version = "3.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b5343afd4a8365a643ac588dab4cf234a190c7f6c88c9f6dd6ffe00837661b7"
 
 [[package]]
 name = "etcetera"
@@ -3061,6 +3076,7 @@ name = "hr-session"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "clipboard-win",
  "hr-config",
  "hr-core",
  "hr-domain",
@@ -3068,6 +3084,8 @@ dependencies = [
  "image",
  "ironrdp",
  "ironrdp-client",
+ "ironrdp-cliprdr",
+ "ironrdp-cliprdr-native",
  "ironrdp-connector",
  "ironrdp-graphics",
  "ironrdp-input",
@@ -3082,6 +3100,7 @@ dependencies = [
  "tracing",
  "ulid",
  "vnc-rs",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -3592,8 +3611,6 @@ dependencies = [
 [[package]]
 name = "ironrdp-client"
 version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e2a3b44f8af101cf5a8cc5bf80470d64099c95c553d5597dec55ff38a821243e"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -3641,8 +3658,6 @@ dependencies = [
 [[package]]
 name = "ironrdp-cliprdr-native"
 version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "95cc7f249eb8a5c507fba3a5ee2ba57da716d0881c46421eab79e6fab1b51ae5"
 dependencies = [
  "ironrdp-cliprdr",
  "ironrdp-core",

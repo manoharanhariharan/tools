@@ -23,6 +23,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 # Patched RDPSND fork (kept out of the workspace so upstream lints stay advisory)
 cargo test --manifest-path vendor/ironrdp-rdpsnd-native/Cargo.toml
+# Real Win32 clipboard pump (writes to the OS clipboard; desktop sessions only)
+cargo test -p hr-session clipboard -- --ignored
 
 npm run check              # svelte-check (0 errors required)
 npm test                   # Vitest, 122 tests
@@ -42,7 +44,7 @@ npx playwright test --config ui/playwright.config.ts -g "language"
 
 ## 3. What Phases 0–8 cover
 
-Rust (361 tests):
+Rust (368 tests):
 
 - **hr-core** — error codes/JSON, ULID monotonicity, registry ordering,
   duplicates, OS availability.
