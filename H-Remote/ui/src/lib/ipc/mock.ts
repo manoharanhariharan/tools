@@ -1185,6 +1185,7 @@ export async function mockInvoke<T>(
     case "open_session_window":
       return "sessions" as T;
     case "set_window_title":
+    case "set_active_session":
       return undefined as T;
     case "save_window_placement":
     case "reset_main_window":

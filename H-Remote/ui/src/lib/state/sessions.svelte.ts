@@ -98,8 +98,17 @@ class SessionsStore {
           all.findIndex((candidate) => candidate.id === session.id) === index,
       );
       this.applyWorkspace(locality);
-      if (!this.activeId && sessions.length > 0) {
-        this.activeId = sessions[sessions.length - 1].id;
+      if (
+        !this.activeId ||
+        !this.sessions.some((session) => session.id === this.activeId)
+      ) {
+        this.activeId = this.sessions[this.sessions.length - 1]?.id ?? null;
+      }
+      if (
+        this.focusedId &&
+        !this.sessions.some((session) => session.id === this.focusedId)
+      ) {
+        this.focusedId = null;
       }
       this.syncVisible();
       this.startPolling();
@@ -322,19 +331,21 @@ class SessionsStore {
   }
 
   private async findOpenSession(serverId: string): Promise<SessionSnapshot | undefined> {
-    const local = this.sessions.find((session) => session.serverId === serverId);
-    if (local) {
-      return local;
-    }
+    // The catalog window keeps its own store and does not receive session
+    // events, so a tab closed in the session window leaves a stale record here.
+    // The manager is authoritative: ask it before reusing any id, and drop
+    // local records it no longer knows about.
     try {
       const all = await commands.sessionList();
+      const live = new Set(all.map((session) => session.id));
+      this.sessions = this.sessions.filter((session) => live.has(session.id));
       const existing = all.find((session) => session.serverId === serverId);
       if (existing) {
         this.replace(existing);
       }
       return existing;
     } catch {
-      return undefined;
+      return this.sessions.find((session) => session.serverId === serverId);
     }
   }
 

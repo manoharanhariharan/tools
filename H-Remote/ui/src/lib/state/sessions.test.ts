@@ -257,6 +257,26 @@ describe("session store", () => {
     report.mockRestore();
   });
 
+  it("reconnects when the previous tab was closed in another window", async () => {
+    const first = await connectRdp();
+    // Closing a tab happens in the session window, which has its own store; the
+    // catalog window keeps a stale record until it asks the manager again.
+    await mockInvoke("session_remove", { id: first.id });
+
+    await connectRdp();
+    expect(sessions.activeId).not.toBe(first.id);
+    expect(sessions.sessions).toHaveLength(1);
+    expect(sessions.sessions[0].id).not.toBe(first.id);
+  });
+
+  it("clears an active tab that no longer exists when reloading", async () => {
+    const first = await connectRdp();
+    await mockInvoke("session_remove", { id: first.id });
+    await sessions.load();
+    expect(sessions.sessions).toHaveLength(0);
+    expect(sessions.activeId).toBeNull();
+  });
+
   it("keeps multiple tabs, cycles, selects by index and reorders", async () => {
     const first = await connectRdp();
     const second = await connectRdp("mock-ssh-1", "Build Server");

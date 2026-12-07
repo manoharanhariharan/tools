@@ -44,6 +44,7 @@
   let maximized = $state(false);
   let windowControlsReady = $state(false);
   let windowResizeUnlisten: (() => void) | undefined;
+  let windowFocusUnlisten: (() => void) | undefined;
   let windowDisposed = false;
   let panes = $state<HTMLDivElement | null>(null);
   let trackSizes = $state<Record<string, TrackSizes>>({});
@@ -111,6 +112,15 @@
       : [],
   );
 
+  // Tell the native keyboard hook which tab owns the remote keyboard so that
+  // Alt+Tab can be forwarded to it instead of switching local applications.
+  $effect(() => {
+    if (!standalone || !isTauriRuntime) {
+      return;
+    }
+    void commands.setActiveSession(sessions.activeId).catch(() => undefined);
+  });
+
   onMount(() => {
     sessions.startEvents();
     if (!catalog.snapshot) {
@@ -161,9 +171,21 @@
             maximized = await window.isMaximized();
             fullscreen = await window.isFullscreen();
           });
+          if (standalone) {
+            // Re-sync whenever the shared window regains focus: the backend is
+            // authoritative, and a `session:focus` event emitted while the
+            // window was hidden/loading must not leave the workspace blank.
+            windowFocusUnlisten = await window.onFocusChanged(({ payload }) => {
+              if (payload) {
+                void sessions.load();
+              }
+            });
+          }
           if (windowDisposed) {
             windowResizeUnlisten?.();
             windowResizeUnlisten = undefined;
+            windowFocusUnlisten?.();
+            windowFocusUnlisten = undefined;
           }
         } catch (reason) {
           console.debug("session window state unavailable", reason);
@@ -175,6 +197,9 @@
   onDestroy(() => {
     windowDisposed = true;
     seamDrag = null;
+    if (standalone && isTauriRuntime) {
+      void commands.setActiveSession(null).catch(() => undefined);
+    }
     if (onKeydown) {
       window.removeEventListener("keydown", onKeydown);
     }

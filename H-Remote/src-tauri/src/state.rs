@@ -61,6 +61,11 @@ pub struct AppState {
     pub exiting: AtomicBool,
     pub shutdown_started: AtomicBool,
     pub start_minimized: AtomicBool,
+    /// Session tab focused in the shared session window; the Windows keyboard
+    /// hook forwards Alt+Tab to it.
+    pub active_session: Mutex<Option<String>>,
+    /// True while the shared session window owns the foreground.
+    pub session_window_focused: AtomicBool,
     pub first_run: bool,
     /// Computed once at start-up from usage thresholds (P9-11).
     pub rating_prompt: bool,
@@ -263,6 +268,8 @@ impl AppState {
             exiting: AtomicBool::new(false),
             shutdown_started: AtomicBool::new(false),
             start_minimized: AtomicBool::new(start_minimized),
+            active_session: Mutex::new(None),
+            session_window_focused: AtomicBool::new(false),
             first_run,
             rating_prompt,
             legacy,

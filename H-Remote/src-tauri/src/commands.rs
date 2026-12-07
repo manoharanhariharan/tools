@@ -2449,6 +2449,18 @@ pub fn open_session_window(
 }
 
 #[tauri::command]
+pub fn set_active_session(
+    state: State<'_, AppState>,
+    session_id: Option<String>,
+) -> Result<(), IpcError> {
+    *state
+        .active_session
+        .lock()
+        .expect("active session lock poisoned") = session_id;
+    Ok(())
+}
+
+#[tauri::command]
 pub fn set_window_title(window: tauri::Window, title: String) -> Result<(), IpcError> {
     window
         .set_title(&title)

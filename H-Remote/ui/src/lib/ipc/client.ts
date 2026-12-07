@@ -335,6 +335,8 @@ export const commands = {
     ),
   openSessionWindow: (sessionId: string, placement?: unknown) =>
     invokeCommand<string>("open_session_window", { sessionId, placement }),
+  setActiveSession: (sessionId: string | null) =>
+    invokeCommand<void>("set_active_session", { sessionId }),
   setWindowTitle: (title: string) =>
     invokeCommand<void>("set_window_title", { title }),
   updateTabWorkspace: (request: {

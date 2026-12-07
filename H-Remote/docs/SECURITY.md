@@ -96,6 +96,7 @@ Phase 0 ships the settings and UI gates; Phase 7 adds:
 | Autostart | HKCU Run | XDG autostart | LaunchAgent |
 | Shortcut | `.lnk` | `.desktop` | `.command` (bundle/alias later) |
 | Window embedding | HWND possible (not used for sessions) | no | no |
+| Alt+Tab capture | `WH_KEYBOARD_LL` (session window only) | no | no |
 | Working-set trim | `EmptyWorkingSet` | `malloc_trim` (glibc) | unsupported |
 
 ## 7. Known limitations / decisions
@@ -145,6 +146,10 @@ Phase 0 ships the settings and UI gates; Phase 7 adds:
     privileges. Runner names cannot shadow built-in protocols; `extraFields`
     strings are passed as environment variables and may contain secrets, so they
     are stored with the catalog like other server fields.
+12. Alt+Tab forwarding installs a `WH_KEYBOARD_LL` hook for the process lifetime.
+    The callback reads only the virtual-key code and Alt state, acts solely while
+    the shared session window is focused, forwards Tab through the session input
+    path, and is removed on exit; it never records or logs keystrokes.
 
 ## 8. Reporting a vulnerability
 

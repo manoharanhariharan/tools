@@ -5,6 +5,8 @@ mod commands;
 mod dto;
 mod hotkey;
 mod integrations;
+#[cfg(windows)]
+mod keyboard_hook;
 mod match_cache;
 mod session_scripts;
 mod state;
@@ -246,6 +248,7 @@ fn main() {
             commands::session_frame_image,
             commands::open_session_window,
             commands::update_tab_workspace,
+            commands::set_active_session,
             commands::set_window_title,
             commands::file_list,
             commands::file_rename,
@@ -314,6 +317,10 @@ fn main() {
             handle.state::<AppState>().startup.mark("window");
             handle.state::<AppState>().startup.mark("ready");
             let _ = hr_platform::trim_working_set();
+            #[cfg(windows)]
+            if let Err(error) = keyboard_hook::install(&handle) {
+                tracing::warn!(%error, "Alt+Tab forwarding is unavailable");
+            }
 
             spawn_config_watcher(handle.clone());
             spawn_session_events(handle.clone());
@@ -337,6 +344,13 @@ fn main() {
                 return;
             }
             if window.label() == window::SESSION_WINDOW {
+                if let WindowEvent::Focused(focused) = event {
+                    app.state::<AppState>()
+                        .session_window_focused
+                        .store(*focused, Ordering::SeqCst);
+                    #[cfg(windows)]
+                    keyboard_hook::set_capture(*focused);
+                }
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     if exiting {
                         return;
@@ -346,6 +360,8 @@ fn main() {
                     api.prevent_close();
                     window::save_session_placement(app, window.label());
                     let _ = window.hide();
+                    #[cfg(windows)]
+                    keyboard_hook::set_capture(false);
                 }
                 return;
             }
@@ -373,8 +389,12 @@ fn main() {
         }
     };
 
-    app.run(|app, event| {
-        if let RunEvent::ExitRequested { .. } = event {
+    app.run(|app, event| match event {
+        #[cfg(windows)]
+        RunEvent::Exit => {
+            keyboard_hook::uninstall();
+        }
+        RunEvent::ExitRequested { .. } => {
             let state = app.state::<AppState>();
             if state.shutdown_started.swap(true, Ordering::SeqCst) {
                 return;
@@ -382,6 +402,7 @@ fn main() {
             window::save_placement(app);
             tauri::async_runtime::block_on(state.shutdown());
         }
+        _ => {}
     });
 }
 

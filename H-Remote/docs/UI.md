@@ -132,7 +132,9 @@ features/session/
                             resets) and pane proportions survive layout switches
                             for the life of the workspace. The whole header is a
                             drag region in the detached window and double-clicking
-                            it toggles maximize/restore. F11 toggles native immersive
+                            it toggles maximize/restore. On focus the window re-reads
+                            the session manager, and the active tab is published to
+                            the native Alt+Tab hook. F11 toggles native immersive
                             full screen: the session fills every rim with no
                             padding or pane chrome, splitters hide, the header hides,
                             and moving the pointer to the top 10 px reveals it again.

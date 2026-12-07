@@ -40,6 +40,19 @@ canvas-rect mapping, cursor style), `manager::tests::connected_is_announced_once
 (audio, compression, wide-desktop config and cursor bitmap encoding), and the
 Playwright tab/full-screen/frame-containment flow.
 
+## System shortcuts (Alt+Tab)
+
+- Windows reserves Alt+Tab for the shell, so a webview never receives it. While
+  the shared session window is focused and an embedded RDP or VNC tab is active,
+  a low-level keyboard hook (`src-tauri/src/keyboard_hook.rs`) swallows it and
+  sends Tab to that session; Alt, Shift and every other key still follow the
+  normal webview path.
+- Capture turns on with the session window's focus event and off when it loses
+  focus, is hidden, or the active tab is not an embedded desktop. External
+  `mstsc`, terminal and file sessions keep the native app switch.
+- The hook is installed once on the Tauri main thread and removed on exit. It
+  never records or logs key content.
+
 ## Display menu
 
 RDP sessions have a **Display** button in the workspace bar and a **Display…** tab
