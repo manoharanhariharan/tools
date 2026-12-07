@@ -201,6 +201,25 @@
     maximized = await window.isMaximized();
   }
 
+  /**
+   * Double-click anywhere on the header that is not an interactive control
+   * toggles maximize/restore, like a native title bar.
+   */
+  function onHeaderDoubleClick(event: MouseEvent): void {
+    if (!standalone) {
+      return;
+    }
+    const target = event.target as HTMLElement | null;
+    if (
+      target?.closest(
+        "button, input, select, textarea, .tab, .window-control, [role='menuitem']",
+      )
+    ) {
+      return;
+    }
+    void toggleMaximizeWindow();
+  }
+
   async function closeWindow(): Promise<void> {
     if (!isTauriRuntime) {
       return;
@@ -618,8 +637,10 @@
   {/if}
   <header
     class="workspace-bar"
+    data-tauri-drag-region
     onpointerenter={revealControls}
     onpointerleave={scheduleHideControls}
+    ondblclick={onHeaderDoubleClick}
     inert={fullscreen && !controlsRevealed}
     aria-hidden={fullscreen && !controlsRevealed ? "true" : undefined}
   >
@@ -629,10 +650,14 @@
         data-tauri-drag-region
         title="Drag window"
         role="presentation"
-        ondblclick={() => void toggleMaximizeWindow()}
       ></div>
     {/if}
-    <div class="tabs" role="tablist" aria-label="Sessions">
+    <div
+      class="tabs"
+      data-tauri-drag-region
+      role="tablist"
+      aria-label="Sessions"
+    >
       {#each sessionsInWorkspace as session, index (session.id)}
         {@const server = serverFor(session.serverId)}
         <button
@@ -707,7 +732,7 @@
       {/each}
     </div>
 
-    <div class="workspace-actions">
+    <div class="workspace-actions" data-tauri-drag-region>
       <Button
         size="sm"
         variant={gridActive ? "primary" : "secondary"}

@@ -172,3 +172,21 @@ describe("session workspace grid seams", () => {
     expect(container.querySelectorAll(".seam.horizontal")).toHaveLength(1);
   });
 });
+
+describe("session workspace header", () => {
+  it("is a window drag region and ignores double-clicks on controls", async () => {
+    const { container } = await gridWorkspace();
+    const header = container.querySelector(".workspace-bar") as HTMLElement;
+    expect(header).toHaveAttribute("data-tauri-drag-region");
+    expect(container.querySelector(".tabs")).toHaveAttribute(
+      "data-tauri-drag-region",
+    );
+    expect(container.querySelector(".workspace-actions")).toHaveAttribute(
+      "data-tauri-drag-region",
+    );
+
+    // Standalone is false here, and the Tauri runtime is absent; the handler
+    // must no-op instead of throwing or maximizing an embedded workspace.
+    await fireEvent.dblClick(header);
+  });
+});

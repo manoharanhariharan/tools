@@ -130,7 +130,9 @@ features/session/
                             `sessions` window. In grid mode every internal gutter is
                             a draggable splitter (arrow keys nudge, double-click
                             resets) and pane proportions survive layout switches
-                            for the life of the workspace. F11 toggles native immersive
+                            for the life of the workspace. The whole header is a
+                            drag region in the detached window and double-clicking
+                            it toggles maximize/restore. F11 toggles native immersive
                             full screen: the session fills every rim with no
                             padding or pane chrome, splitters hide, the header hides,
                             and moving the pointer to the top 10 px reveals it again.

@@ -3,7 +3,7 @@
   import type { SessionCursor, SessionSnapshot } from "../../ipc/contracts";
   import { sessions } from "../../state/sessions.svelte";
   import Button from "../../components/Button.svelte";
-  import { containRect, surfaceCoordinates, x11Buttons, x11Keycode } from "./vnc";
+  import { containRect, stretchCoordinates, surfaceCoordinates, x11Buttons, x11Keycode } from "./vnc";
   import { physicalPixels } from "./scale";
   import FileBrowser from "./FileBrowser.svelte";
 
@@ -27,6 +27,9 @@
   const isVnc = $derived(session.backend === "vnc");
   const isRdp = $derived(session.backend === "ironRdp");
   const interactive = $derived((isVnc || isRdp) && connected);
+  // "Fit to window" keeps the remote pixel size and stretches the bitmap over
+  // the whole stage, so the view reaches every pane edge instead of letterboxing.
+  const fitStretch = $derived(sessions.isFitToWindow(session.id));
   // Size the canvas explicitly to the contained frame instead of relying on
   // object-fit inside a grid track: the intrinsic canvas size used to make the
   // track overflow, cropping the bottom of the remote desktop and shifting the
@@ -49,6 +52,13 @@
     session.backend === "terminal" ||
       session.backend === "localApp" ||
       session.backend === "remoteApp",
+  );
+  const frameStyle = $derived(
+    fitStretch
+      ? "width:100%;height:100%;object-fit:fill;"
+      : fittedFrame
+        ? `width:${fittedFrame.width}px;height:${fittedFrame.height}px;`
+        : "",
   );
   const isFile = $derived(session.backend === "fileTransfer");
   const terminal = $derived(
@@ -203,6 +213,17 @@
     return { width: session.width, height: session.height };
   }
 
+  function remoteCoordinates(
+    event: { clientX: number; clientY: number },
+    rect: DOMRect,
+    width: number,
+    height: number,
+  ): { x: number; y: number } | null {
+    return fitStretch
+      ? stretchCoordinates(event, rect, width, height)
+      : surfaceCoordinates(event, rect, width, height);
+  }
+
   function pointer(event: PointerEvent): void {
     if (!interactive || !stage || !isStageTarget(event)) {
       return;
@@ -212,7 +233,7 @@
       return;
     }
     const size = remoteFrameSize();
-    const coordinates = surfaceCoordinates(
+    const coordinates = remoteCoordinates(
       event,
       rect,
       size.width,
@@ -242,7 +263,7 @@
       return;
     }
     const size = remoteFrameSize();
-    const coordinates = surfaceCoordinates(
+    const coordinates = remoteCoordinates(
       event,
       rect,
       size.width,
@@ -270,7 +291,7 @@
       return;
     }
     const size = remoteFrameSize();
-    const coordinates = surfaceCoordinates(
+    const coordinates = remoteCoordinates(
       event,
       rect,
       size.width,
@@ -398,9 +419,7 @@
       <canvas
         class="frame"
         bind:this={canvas}
-        style={fittedFrame
-          ? `width:${fittedFrame.width}px;height:${fittedFrame.height}px;`
-          : ""}
+        style={frameStyle}
         aria-hidden="true"
         draggable="false"
       ></canvas>

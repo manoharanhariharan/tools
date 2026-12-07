@@ -45,9 +45,11 @@ Playwright tab/full-screen/frame-containment flow.
 RDP sessions have a **Display** button in the workspace bar and a **Display…** tab
 context-menu entry:
 
-- **Fit to window** keeps the current remote pixel size and only scales the
-  canvas into the pane. Auto-resize stays suspended until a fixed resolution is
-  applied, so fitting never changes the server-side resolution.
+- **Fit to window** stretches the existing bitmap across the whole pane (no
+  letterbox bars) without requesting a new remote resolution: the canvas keeps
+  its negotiated pixel size and pointer mapping follows the stretch. Auto-resize
+  stays suspended until a fixed resolution is applied, so fitting never changes
+  the server-side resolution.
 - **Fixed resolution** presets (1024×768 … 3840×2160) or custom width/height,
   clamped to 640–3840 × 480–2160 per monitor.
 - **Virtual monitors** 1–4 multiplies the width (`width × monitors`) and requests

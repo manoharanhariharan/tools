@@ -51,7 +51,7 @@ class SessionsStore {
   displayOverrides = $state<
     Record<string, { width: number; height: number; monitors: number }>
   >({});
-  private fitScreens = new Set<string>();
+  private fitModes = $state<Record<string, boolean>>({});
   private fitSizes = new Map<string, { width: number; height: number }>();
   private cleanup = new CleanupRegistry();
   private poll: ReturnType<typeof setInterval> | undefined;
@@ -705,7 +705,15 @@ class SessionsStore {
 
   /** Auto-resize is suspended for fixed resolutions and explicit fit-to-window. */
   shouldAutoResize(id: string): boolean {
-    return !this.displayOverrides[id] && !this.fitScreens.has(id);
+    return !this.displayOverrides[id] && !this.fitModes[id];
+  }
+
+  /**
+   * True when the session renders its existing bitmap stretched across the
+   * pane instead of auto-resizing the remote desktop.
+   */
+  isFitToWindow(id: string): boolean {
+    return Boolean(this.fitModes[id]);
   }
 
   /** Applies a fixed resolution and optional virtual-monitor multiplier. */
@@ -728,7 +736,11 @@ class SessionsStore {
       maxMonitors,
       Math.max(1, Math.round(monitors)),
     );
-    this.fitScreens.delete(id);
+    if (this.fitModes[id]) {
+      const nextFit = { ...this.fitModes };
+      delete nextFit[id];
+      this.fitModes = nextFit;
+    }
     this.displayOverrides = {
       ...this.displayOverrides,
       [id]: { width: safeWidth, height: safeHeight, monitors: safeMonitors },
@@ -743,14 +755,15 @@ class SessionsStore {
   }
 
   /**
-   * Fits the existing remote bitmap into the pane without changing the remote
-   * pixel size. Auto-resize stays suspended until a fixed resolution is applied.
+   * Fits the existing remote bitmap across the pane without changing the remote
+   * pixel size (no RDP resize is requested). Auto-resize stays suspended until a
+   * fixed resolution is applied.
    */
   async resetDisplay(id: string): Promise<void> {
     const next = { ...this.displayOverrides };
     delete next[id];
     this.displayOverrides = next;
-    this.fitScreens.add(id);
+    this.fitModes = { ...this.fitModes, [id]: true };
   }
 
   async resize(id: string, width: number, height: number): Promise<void> {
@@ -865,7 +878,7 @@ class SessionsStore {
     this.availabilityResolve = null;
     this.displaySessionId = null;
     this.displayOverrides = {};
-    this.fitScreens.clear();
+    this.fitModes = {};
     this.fitSizes.clear();
     this.autoReconnects.clear();
     this.reportedFailures.clear();
@@ -914,7 +927,11 @@ class SessionsStore {
 
   private removeLocal(id: string): void {
     this.sessions = this.sessions.filter((session) => session.id !== id);
-    this.fitScreens.delete(id);
+    if (this.fitModes[id]) {
+      const nextFit = { ...this.fitModes };
+      delete nextFit[id];
+      this.fitModes = nextFit;
+    }
     this.fitSizes.delete(id);
     this.autoReconnects.delete(id);
     this.reportedFailures.delete(id);

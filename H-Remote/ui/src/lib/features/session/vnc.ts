@@ -169,5 +169,38 @@ export function surfaceCoordinates(
   };
 }
 
+/**
+ * Coordinate mapping for a bitmap stretched across the whole box.
+ *
+ * "Fit to window" fills the pane without changing the remote pixel size, so the
+ * bitmap is scaled independently per axis; pointer positions must follow the
+ * same mapping instead of the aspect-preserving one.
+ */
+export function stretchCoordinates(
+  event: { clientX: number; clientY: number },
+  target: DOMRect,
+  width: number,
+  height: number,
+): { x: number; y: number } | null {
+  if (target.width <= 0 || target.height <= 0 || width <= 0 || height <= 0) {
+    return null;
+  }
+  const localX = event.clientX - target.left;
+  const localY = event.clientY - target.top;
+  if (localX < 0 || localY < 0 || localX > target.width || localY > target.height) {
+    return null;
+  }
+  return {
+    x: Math.max(
+      0,
+      Math.min(width - 1, Math.round((localX / target.width) * width)),
+    ),
+    y: Math.max(
+      0,
+      Math.min(height - 1, Math.round((localY / target.height) * height)),
+    ),
+  };
+}
+
 /** Backwards-compatible alias used by the VNC input path. */
 export const vncCoordinates = surfaceCoordinates;

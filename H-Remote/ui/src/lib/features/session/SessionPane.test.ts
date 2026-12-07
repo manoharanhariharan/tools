@@ -167,6 +167,60 @@ describe("RDP session input", () => {
     button.mockRestore();
   });
 
+  it("stretches the fitted bitmap across the pane without changing the remote pixel size", async () => {
+    const session = await connectRdp();
+    sessions.handleEvent({
+      kind: "state",
+      session: { ...session, state: "connected", width: 200, height: 100 },
+    });
+    const connected = sessions.sessions.find(
+      (candidate) => candidate.id === session.id,
+    )!;
+    await sessions.resetDisplay(session.id);
+    expect(sessions.isFitToWindow(session.id)).toBe(true);
+    expect(sessions.shouldAutoResize(session.id)).toBe(false);
+
+    const button = vi.spyOn(sessions, "rdpPointerButton");
+    const { container } = render(SessionPane, {
+      session: connected,
+      frame: "data:image/svg+xml;base64,PHN2Zy8+",
+      onfocus: () => {},
+      onclose: () => {},
+    });
+
+    const canvas = container.querySelector("canvas")!;
+    // Fill the pane; the bitmap keeps the server-negotiated size.
+    expect(canvas.style.width).toBe("100%");
+    expect(canvas.style.height).toBe("100%");
+    expect(canvas.style.objectFit).toBe("fill");
+    canvas.width = 200;
+    canvas.height = 100;
+    expect([canvas.width, canvas.height]).toEqual([200, 100]);
+
+    vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 400,
+      bottom: 400,
+      width: 400,
+      height: 400,
+      toJSON: () => ({}),
+    } as DOMRect);
+
+    const stage = screen.getByRole("application", { name: "RDP desktop" });
+    await fireEvent.pointerDown(stage, {
+      button: 0,
+      buttons: 1,
+      clientX: 200,
+      clientY: 300,
+    });
+    // Stretched 200x100 over 400x400 maps (200, 300) to (100, 75).
+    expect(button).toHaveBeenCalledWith(session.id, 100, 75, 0, true);
+    button.mockRestore();
+  });
+
   it("applies a fixed resolution and virtual-monitor multiplier", async () => {
     const session = await connectRdp();
     const resize = vi.spyOn(sessions, "resize");
@@ -179,12 +233,14 @@ describe("RDP session input", () => {
       height: 1080,
       monitors: 2,
     });
+    expect(sessions.isFitToWindow(session.id)).toBe(false);
 
     const callsBeforeFit = resize.mock.calls.length;
     await sessions.resetDisplay(session.id);
     expect(resize.mock.calls.length).toBe(callsBeforeFit);
     expect(sessions.displayOverrides[session.id]).toBeUndefined();
     expect(sessions.shouldAutoResize(session.id)).toBe(false);
+    expect(sessions.isFitToWindow(session.id)).toBe(true);
     resize.mockRestore();
   });
 

@@ -128,7 +128,7 @@
       <p class="hr-small hr-muted">
         Fixed mode suspends automatic resizing. Canvas:
         <strong>{totalWidth}×{height}</strong>. “Fit to window” keeps the current remote pixel
-        size and only scales the rendering.
+        size and stretches the rendering across the pane.
       </p>
       {#if monitors > 1}
         <p class="hr-small note">

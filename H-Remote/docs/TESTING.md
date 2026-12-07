@@ -27,7 +27,7 @@ cargo test --manifest-path vendor/ironrdp-rdpsnd-native/Cargo.toml
 cargo test -p hr-session clipboard -- --ignored
 
 npm run check              # svelte-check (0 errors required)
-npm test                   # Vitest, 122 tests
+npm test                   # Vitest, 125 tests
 npm run test:e2e           # Playwright, 16 tests
 npm run check:i18n         # literal keys exist in en-US
 npm run check:traceability # all P0–P8 IDs documented

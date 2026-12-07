@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { containRect, vncCoordinates, x11Buttons, x11Keycode } from "./vnc";
+import {
+  containRect,
+  stretchCoordinates,
+  vncCoordinates,
+  x11Buttons,
+  x11Keycode,
+} from "./vnc";
 
 describe("VNC input mapping", () => {
   it("maps letters, digits and named keys", () => {
@@ -53,5 +59,28 @@ describe("VNC input mapping", () => {
     // Clicking the letterbox area is ignored.
     expect(vncCoordinates({ clientX: 110, clientY: 30 }, rect, 200, 100)).toBeNull();
     expect(vncCoordinates({ clientX: 10, clientY: 20 }, rect, 0, 0)).toBeNull();
+  });
+
+  it("maps pointer coordinates through a stretched frame", () => {
+    const rect = {
+      left: 10,
+      top: 20,
+      width: 400,
+      height: 400,
+    } as DOMRect;
+    // 200x100 image stretched over 400x400: the centre is (200, 50).
+    expect(
+      stretchCoordinates({ clientX: 210, clientY: 220 }, rect, 200, 100),
+    ).toEqual({ x: 100, y: 50 });
+    expect(
+      stretchCoordinates({ clientX: 10, clientY: 20 }, rect, 200, 100),
+    ).toEqual({ x: 0, y: 0 });
+    // Outside the pane and unusable frames are ignored.
+    expect(
+      stretchCoordinates({ clientX: 500, clientY: 20 }, rect, 200, 100),
+    ).toBeNull();
+    expect(
+      stretchCoordinates({ clientX: 10, clientY: 20 }, rect, 0, 0),
+    ).toBeNull();
   });
 });
