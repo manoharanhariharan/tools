@@ -9,7 +9,7 @@ committed.
 
 | File | SHA-256 |
 | --- | --- |
-| `h-remote-v26.12.06.2.exe` | `da933869b46ace93f426a5c7c76f3d1841756789ecc368ff700c40f40571f17f` |
+| `h-remote-v26.12.07.1.exe` | `a38a6ad3e532c26ae5c6e0cbc5e5b0c8f910247e71c556cdcfef5d35f034f0fc` |
 
 `BUILD.txt` records the source commit, toolchain and build time.
 
