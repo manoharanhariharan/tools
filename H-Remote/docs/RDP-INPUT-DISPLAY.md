@@ -45,8 +45,13 @@ Playwright tab/full-screen/frame-containment flow.
 - Windows reserves Alt+Tab for the shell, so a webview never receives it. While
   the shared session window is focused and an embedded RDP or VNC tab is active,
   a low-level keyboard hook (`src-tauri/src/keyboard_hook.rs`) swallows it and
-  sends Tab to that session; Alt, Shift and every other key still follow the
-  normal webview path.
+  sends a complete Alt+Tab chord to that session; Alt, Shift and every other key
+  still follow the normal webview path. The RDP bridge adds the Alt press only
+  when the remote does not already hold Alt, so the shortcut works whether or
+  not the webview forwarded the physical modifier first.
+- A Tab press is only swallowed once a session accepted the chord, and its
+  release is swallowed only when the matching press was consumed. Sessions that
+  keep the native app switch therefore never end up with a stuck Tab key.
 - Capture turns on with the session window's focus event and off when it loses
   focus, is hidden, or the active tab is not an embedded desktop. External
   `mstsc`, terminal and file sessions keep the native app switch.

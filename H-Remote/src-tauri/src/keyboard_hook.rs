@@ -2,9 +2,9 @@
 //!
 //! Windows never delivers Alt+Tab to the focused application, so an embedded
 //! RDP/VNC client must intercept it with a low-level keyboard hook and forward
-//! Tab to the remote while swallowing the local app switch. The hook only acts
-//! while the session window owns the foreground and an embedded desktop tab is
-//! active; every other key is passed straight through to Windows.
+//! the chord to the remote while swallowing the local app switch. The hook only
+//! acts while the session window owns the foreground and an embedded desktop tab
+//! is active; every other key is passed straight through to Windows.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
@@ -20,12 +20,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::state::AppState;
 
+/// X11 keycode for Alt, used by the RFB (VNC) path.
+const X11_ALT_KEYCODE: u32 = 64;
 /// X11 keycode for Tab, used by the RFB (VNC) path.
 const X11_TAB_KEYCODE: u32 = 23;
 
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static HOOK: AtomicIsize = AtomicIsize::new(0);
 static CAPTURE: AtomicBool = AtomicBool::new(false);
+/// True between a swallowed Alt+Tab keydown and its matching keyup, so a Tab
+/// that was *not* consumed never has its release stolen from Windows.
+static TAB_CONSUMED: AtomicBool = AtomicBool::new(false);
 
 pub fn install(app: &AppHandle) -> Result<(), String> {
     let _ = APP.set(app.clone());
@@ -78,19 +83,22 @@ fn forward_alt_tab() -> bool {
     }
     match snapshot.backend {
         SessionBackend::IronRdp => {
-            let _ = state.sessions.rdp_key(&id, "Tab", "Tab", true);
-            let _ = state.sessions.rdp_key(&id, "Tab", "Tab", false);
+            let _ = state.sessions.rdp_alt_tab(&id);
             true
         }
         SessionBackend::Vnc => {
-            for down in [true, false] {
-                let _ = state.sessions.send_input(
-                    &id,
-                    SessionCommand::VncKey {
-                        keycode: X11_TAB_KEYCODE,
-                        down,
-                    },
-                );
+            // RFB has no input-state database, so send a complete chord. If the
+            // webview already forwarded Alt we briefly repeat it, which is
+            // harmless for X11.
+            for (keycode, down) in [
+                (X11_ALT_KEYCODE, true),
+                (X11_TAB_KEYCODE, true),
+                (X11_TAB_KEYCODE, false),
+                (X11_ALT_KEYCODE, false),
+            ] {
+                let _ = state
+                    .sessions
+                    .send_input(&id, SessionCommand::VncKey { keycode, down });
             }
             true
         }
@@ -100,16 +108,29 @@ fn forward_alt_tab() -> bool {
 }
 
 unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code >= 0 && CAPTURE.load(Ordering::SeqCst) {
+    if code >= 0 {
         // SAFETY: WH_KEYBOARD_LL passes a KBDLLHOOKSTRUCT through `lparam`.
         let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
-        let alt_down = info.flags.contains(LLKHF_ALTDOWN)
-            // SAFETY: reading the async key state is always safe.
-            || unsafe { GetAsyncKeyState(i32::from(VK_MENU.0)) } < 0;
         let message = wparam.0 as u32;
         let down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
         let up = message == WM_KEYUP || message == WM_SYSKEYUP;
-        if (down || up) && should_capture(info.vkCode, alt_down) && (!down || forward_alt_tab()) {
+        let is_tab = info.vkCode == u32::from(VK_TAB.0);
+        if down && is_tab && CAPTURE.load(Ordering::SeqCst) {
+            let alt_down = info.flags.contains(LLKHF_ALTDOWN)
+                // SAFETY: reading the async key state is always safe.
+                || unsafe { GetAsyncKeyState(i32::from(VK_MENU.0)) } < 0;
+            if should_capture(info.vkCode, alt_down) {
+                // Only swallow the press when it was actually delivered to a
+                // session; otherwise Windows keeps its native Alt+Tab.
+                if forward_alt_tab() {
+                    TAB_CONSUMED.store(true, Ordering::SeqCst);
+                    return LRESULT(1);
+                }
+                TAB_CONSUMED.store(false, Ordering::SeqCst);
+            }
+        } else if up && is_tab && TAB_CONSUMED.swap(false, Ordering::SeqCst) {
+            // Swallow the release even if Alt (or the window focus) was lost
+            // first, so Windows never sees a lone Tab key-up.
             return LRESULT(1);
         }
     }

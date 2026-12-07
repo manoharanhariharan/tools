@@ -1,4 +1,4 @@
-# Release task for H-Remote.
+﻿# Release task for H-Remote.
 #
 # Runs the quality gates, commits source changes, builds the release bundles,
 # publishes the portable executable under publish/ (BUILD.txt + SHA256SUMS.txt),
@@ -31,7 +31,16 @@ function Invoke-Step {
         [scriptblock]$Action
     )
     Write-Host "==> $Label"
-    & $Action
+    # Windows PowerShell 5.1 turns native stderr into a terminating error while
+    # $ErrorActionPreference is Stop, but cargo and npm report normal progress on
+    # stderr. Run the gate with Continue and judge it by $LASTEXITCODE instead.
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & $Action
+    } finally {
+        $ErrorActionPreference = $previous
+    }
     if ($LASTEXITCODE -ne 0) {
         throw "$Label failed with exit code $LASTEXITCODE."
     }
@@ -74,9 +83,22 @@ Old executables are intentionally kept until the maintainer removes them.
     Set-Content -Encoding ascii $file ($header + $footer)
 }
 
+# Windows PowerShell 5.1 raises NativeCommandError for normal warnings that git
+# writes to stderr while $ErrorActionPreference is Stop. Run git with Continue so
+# those warnings do not abort the release; callers still check $LASTEXITCODE.
+function Invoke-Git {
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & git.exe @args
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+}
+
 Push-Location $root
 try {
-    $repoRoot = (& git rev-parse --show-toplevel).Trim()
+    $repoRoot = (Invoke-Git rev-parse --show-toplevel).Trim()
     if ([string]::IsNullOrWhiteSpace($repoRoot)) {
         throw "Not inside a git repository."
     }
@@ -96,18 +118,18 @@ try {
 
     # Commit source before building so BUILD.txt names a real, clean commit.
     Write-Host "==> commit source changes (publish artifacts excluded)"
-    & git -C $repoRoot add H-Remote
+    Invoke-Git -C $repoRoot add H-Remote
     if ($LASTEXITCODE -ne 0) { throw "git add failed." }
-    & git -C $repoRoot reset --quiet -- H-Remote/publish
+    Invoke-Git -C $repoRoot reset --quiet -- H-Remote/publish
     if ($LASTEXITCODE -ne 0) { throw "git reset for publish failed." }
-    & git -C $repoRoot diff --cached --quiet
+    Invoke-Git -C $repoRoot diff --cached --quiet
     if ($LASTEXITCODE -ne 0) {
         $sourceMessage = if ([string]::IsNullOrWhiteSpace($Message)) {
             "chore(h-remote): prepare release"
         } else {
             $Message
         }
-        & git -C $repoRoot commit -m $sourceMessage
+        Invoke-Git -C $repoRoot commit -m $sourceMessage
         if ($LASTEXITCODE -ne 0) { throw "Source commit failed." }
     } else {
         Write-Host "No source changes to commit."
@@ -185,7 +207,7 @@ try {
         "app version: 0.1.0",
         "build version: $buildVersion",
         "tag: $tag",
-        "commit: $((& git -C $repoRoot rev-parse --short HEAD).Trim())",
+        "commit: $((Invoke-Git -C $repoRoot rev-parse --short HEAD).Trim())",
         "dirty: false",
         "built: $((Get-Date).ToString('o'))",
         "signed: $signed",
@@ -216,16 +238,16 @@ try {
     Update-PublishReadme -PublishDir $publish -Artifact $portableName -Hash $publishedHash
 
     Write-Host "==> commit and push release artifacts"
-    & git -C $repoRoot add H-Remote/publish
+    Invoke-Git -C $repoRoot add H-Remote/publish
     if ($LASTEXITCODE -ne 0) { throw "git add for publish failed." }
-    & git -C $repoRoot diff --cached --quiet
+    Invoke-Git -C $repoRoot diff --cached --quiet
     if ($LASTEXITCODE -ne 0) {
-        & git -C $repoRoot commit -m "release(h-remote): publish $tag"
+        Invoke-Git -C $repoRoot commit -m "release(h-remote): publish $tag"
         if ($LASTEXITCODE -ne 0) { throw "Release commit failed." }
     }
 
     if (-not $NoPush) {
-        & git -C $repoRoot push
+        Invoke-Git -C $repoRoot push
         if ($LASTEXITCODE -ne 0) { throw "git push failed." }
     }
 

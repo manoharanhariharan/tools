@@ -55,6 +55,9 @@ pub enum SessionCommand {
         key: String,
         down: bool,
     },
+    /// Sends one Alt+Tab chord to an embedded RDP session. The backend adds the
+    /// Alt press/release itself when the remote does not already hold Alt.
+    RdpAltTab,
     RdpPointerMove {
         x: u16,
         y: u16,
@@ -473,6 +476,10 @@ impl SessionManager {
                 down,
             },
         )
+    }
+
+    pub fn rdp_alt_tab(&self, id: &str) -> AppResult<()> {
+        self.send_input(id, SessionCommand::RdpAltTab)
     }
 
     pub fn rdp_pointer_move(&self, id: &str, x: u16, y: u16) -> AppResult<()> {

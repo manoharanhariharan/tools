@@ -6,6 +6,11 @@
 
 use ironrdp_input::{MouseButton, MousePosition, Operation, Scancode, WheelRotations};
 
+/// PS/2 set-1 scan code for the left Alt key.
+pub const SCANCODE_ALT: u8 = 0x38;
+/// PS/2 set-1 scan code for Tab.
+pub const SCANCODE_TAB: u8 = 0x0F;
+
 /// Maps a DOM `KeyboardEvent.code` to a PS/2 set-1 scan code.
 ///
 /// Only physical keys are mapped; layout-dependent characters fall back to
@@ -144,6 +149,29 @@ pub fn key_operation(code: &str, key: &str, down: bool) -> Option<Operation> {
     })
 }
 
+/// Builds the operations for one Alt+Tab chord.
+///
+/// Windows never delivers Alt+Tab to the focused app, so the native keyboard
+/// hook calls this instead of forwarding Tab on its own. When the remote
+/// already considers Alt held (the webview forwarded the physical keydown),
+/// only Tab is sent. Otherwise Alt is pressed and released around the Tab so
+/// the shortcut still reaches the remote when the webview did not forward the
+/// modifier (for example when the embedded desktop pane does not own focus).
+pub fn alt_tab_operations(alt_already_down: bool) -> Vec<Operation> {
+    let alt = Scancode::from_u8(false, SCANCODE_ALT);
+    let tab = Scancode::from_u8(false, SCANCODE_TAB);
+    let mut operations = Vec::with_capacity(4);
+    if !alt_already_down {
+        operations.push(Operation::KeyPressed(alt));
+    }
+    operations.push(Operation::KeyPressed(tab));
+    operations.push(Operation::KeyReleased(tab));
+    if !alt_already_down {
+        operations.push(Operation::KeyReleased(alt));
+    }
+    operations
+}
+
 pub fn pointer_move(x: u16, y: u16) -> Operation {
     Operation::MouseMove(MousePosition { x, y })
 }
@@ -199,6 +227,24 @@ mod tests {
         ));
         assert!(key_operation("Dead", "Dead", true).is_none());
         assert!(key_operation("ShiftLeft", "Shift", true).is_some());
+    }
+
+    #[test]
+    fn alt_tab_presses_alt_when_the_remote_does_not_hold_it() {
+        let mut database = ironrdp_input::Database::new();
+        let events = database.apply(alt_tab_operations(false));
+        assert_eq!(events.len(), 4);
+        assert!(!database.is_key_pressed(Scancode::from_u8(false, SCANCODE_ALT)));
+    }
+
+    #[test]
+    fn alt_tab_keeps_an_already_held_alt() {
+        let alt = Scancode::from_u8(false, SCANCODE_ALT);
+        let mut database = ironrdp_input::Database::new();
+        database.apply([Operation::KeyPressed(alt)]);
+        let events = database.apply(alt_tab_operations(true));
+        assert_eq!(events.len(), 2);
+        assert!(database.is_key_pressed(alt));
     }
 
     #[test]

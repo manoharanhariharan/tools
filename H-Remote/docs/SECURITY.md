@@ -148,8 +148,9 @@ Phase 0 ships the settings and UI gates; Phase 7 adds:
     are stored with the catalog like other server fields.
 12. Alt+Tab forwarding installs a `WH_KEYBOARD_LL` hook for the process lifetime.
     The callback reads only the virtual-key code and Alt state, acts solely while
-    the shared session window is focused, forwards Tab through the session input
-    path, and is removed on exit; it never records or logs keystrokes.
+    the shared session window is focused, forwards an Alt+Tab chord through the
+    session input path, and is removed on exit; it never records or logs
+    keystrokes.
 
 ## 8. Reporting a vulnerability
 

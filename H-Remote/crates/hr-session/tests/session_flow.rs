@@ -9,7 +9,7 @@ use std::time::Duration;
 use hr_domain::Server;
 use hr_session::{
     Backend, BackendContext, BackendEvent, BackendOutcome, BackendRegistry, RdpPlan,
-    ReconnectPolicy, SessionBackend, SessionEvent, SessionManager, SessionState,
+    ReconnectPolicy, SessionBackend, SessionCommand, SessionEvent, SessionManager, SessionState,
 };
 
 struct FrameBackend;
@@ -60,6 +60,42 @@ impl Backend for IdleBackend {
         Box::pin(async move {
             context.cancel.cancelled().await;
             BackendOutcome::Cancelled
+        })
+    }
+}
+
+/// Records the commands the manager forwards so the Alt+Tab plumbing can be
+/// asserted without a live RDP host.
+struct CommandBackend {
+    received: Arc<std::sync::Mutex<Vec<SessionCommand>>>,
+}
+
+impl Backend for CommandBackend {
+    fn kind(&self) -> SessionBackend {
+        SessionBackend::Synthetic
+    }
+
+    fn run<'a>(
+        &'a self,
+        context: BackendContext<'a>,
+    ) -> Pin<Box<dyn Future<Output = BackendOutcome> + Send + 'a>> {
+        let received = Arc::clone(&self.received);
+        Box::pin(async move {
+            let _ = context.events.send(BackendEvent::Connected);
+            loop {
+                tokio::select! {
+                    _ = context.cancel.cancelled() => return BackendOutcome::Cancelled,
+                    command = context.commands.recv() => {
+                        match command {
+                            Some(command) => received
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner())
+                                .push(command),
+                            None => return BackendOutcome::Cancelled,
+                        }
+                    }
+                }
+            }
         })
     }
 }
@@ -127,6 +163,41 @@ async fn lifecycle_publishes_frames_and_cancels_cleanly() {
     );
     assert!(manager.remove(&snapshot.id).unwrap());
     assert!(manager.snapshot(&snapshot.id).is_err());
+}
+
+#[tokio::test]
+async fn alt_tab_is_forwarded_to_the_active_backend() {
+    let received = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let manager = SessionManager::new(BackendRegistry::new(
+        Arc::new(CommandBackend {
+            received: Arc::clone(&received),
+        }),
+        Arc::new(IdleBackend),
+    ));
+    let mut events = manager.subscribe();
+    let snapshot = manager.start(plan()).unwrap();
+    next_state(&mut events, SessionState::Connected).await;
+
+    manager.rdp_alt_tab(&snapshot.id).unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let delivered = received
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .iter()
+            .any(|command| matches!(command, SessionCommand::RdpAltTab));
+        if delivered {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the backend never received the Alt+Tab command"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    manager.cancel(&snapshot.id).unwrap();
+    next_state(&mut events, SessionState::Disconnected).await;
 }
 
 #[tokio::test]

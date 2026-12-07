@@ -189,6 +189,23 @@ async fn run_client(
                             }
                         }
                     }
+                    Some(BridgeCommand::Input(SessionCommand::RdpAltTab)) => {
+                        // Windows consumes Alt+Tab before the webview sees it, so
+                        // the hook asks the bridge for the chord. The webview
+                        // may or may not have forwarded the physical Alt key by
+                        // now; only add Alt ourselves when the remote is not
+                        // already holding it.
+                        let alt = ironrdp_input::Scancode::from_u8(
+                            false,
+                            crate::rdp_input::SCANCODE_ALT,
+                        );
+                        let operations =
+                            crate::rdp_input::alt_tab_operations(input_db.is_key_pressed(alt));
+                        let events = input_db.apply(operations);
+                        if !events.is_empty() {
+                            let _ = input.send(RdpInputEvent::FastPath(events));
+                        }
+                    }
                     Some(BridgeCommand::Input(SessionCommand::RdpPointerMove { x, y })) => {
                         let events = input_db.apply([crate::rdp_input::pointer_move(x, y)]);
                         if !events.is_empty() {
