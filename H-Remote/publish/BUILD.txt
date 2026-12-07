@@ -1,16 +1,16 @@
 H-Remote release build
-tag: v26.12.07.2
+tag: v26.12.07.3
 version: 0.1.0
-buildVersion: 26.12.07.2
-commit: 9249060
+buildVersion: 26.12.07.3
+commit: 6a6384d
 dirty: false
-built: 2026-12-07T17:09:21.665Z
+built: 2026-12-07T17:52:08.346Z
 node: v24.22.1
 rustc: rustc 1.99.1 (58cf8f9c3 2026-10-13)
 cargo: cargo 1.99.1 (5f94df478 2026-08-27)
 signed: no
 
 artifacts:
-a46944b59b33a9d11e1feba93ab214e6d9e795f68950a1a1c0ab1d8c0a475d4c  8000896  h-remote-v26.12.07.2-setup.exe
-cb4530e8bc287840c6f9c9a142e9c7414de47471548d23559ade42c00b2fcb9a  25312768  h-remote-v26.12.07.2.exe
+445bfd37635a81f680ed77cfc40473854532e124ec1c1824311840e5d0b2211e  8006115  h-remote-v26.12.07.3-setup.exe
+7ec7b5dfa724b0e626a4728d044cac81e35fa3b4c6375e150dfea9ccc530ffc9  25313792  h-remote-v26.12.07.3.exe
 
