@@ -6,7 +6,8 @@
 #
 # Usage:
 #   .\scripts\release.ps1
-#   .\scripts\release.ps1 -Version v26.12.13.2 -Message "fix(h-desktop-search): ..."
+#   .\scripts\release.ps1 -Version v2026.12.13.2 -Message "fix(h-desktop-search): ..."
+#   .\scripts\release.ps1 -Prerelease   # marks the GitHub Release as a pre-release
 #   .\scripts\release.ps1 -SkipTests -NoPush
 [CmdletBinding()]
 param(
@@ -14,6 +15,7 @@ param(
     [string]$Message = "",
     [switch]$SkipTests,
     [switch]$IncludeUntracked,
+    [switch]$Prerelease,
     [switch]$NoPush
 )
 
@@ -103,12 +105,14 @@ try {
     $exe = Join-Path $root "target\release\H-DesktopSearch.exe"
     if (-not (Test-Path $exe)) { throw "Release binary not found at $exe." }
 
-    $stamp = (Get-Date -Format "yy.MM.dd")
+    $stamp = (Get-Date -Format "yyyy.MM.dd")
     if ([string]::IsNullOrWhiteSpace($Version)) {
         $Version = Get-NextVersion $publish $stamp
     } elseif (-not $Version.StartsWith("v")) {
         $Version = "v$Version"
     }
+    # Tool-prefixed tag, so each tool in this monorepo owns its own tag namespace.
+    $tag = "h-desktop-search-$Version"
 
     New-Item -ItemType Directory -Force -Path $publish | Out-Null
     $artifact = "h-desktop-search-$Version.exe"
@@ -134,7 +138,7 @@ try {
     $buildVersion = $Version.TrimStart("v")
     @"
 H-DesktopSearch release build
-tag: $Version
+tag: $tag
 version: $packageVersion
 buildVersion: $buildVersion
 commit: $commit
@@ -154,15 +158,32 @@ $hash $size $artifact
     & git -C $repoRoot commit -m "release(h-desktop-search): publish $Version"
     if ($LASTEXITCODE -ne 0) { throw "Release commit failed." }
 
+    Write-Host "==> tag $tag"
+    & git -C $repoRoot tag -a $tag -m "H-DesktopSearch release $Version"
+    if ($LASTEXITCODE -ne 0) { throw "git tag failed." }
+
     if (-not $NoPush) {
         & git -C $repoRoot push
         if ($LASTEXITCODE -ne 0) { throw "git push failed." }
+        & git -C $repoRoot push origin $tag
+        if ($LASTEXITCODE -ne 0) { throw "git push tag failed." }
+
+        if (Get-Command gh -ErrorAction SilentlyContinue) {
+            $prerelease = if ($Prerelease) { "--prerelease" } else { "" }
+            $title = "H-DesktopSearch $Version"
+            $notes = "See [CHANGELOG.md](https://github.com/manoharanhariharan/tools/blob/main/H-DesktopSearch/CHANGELOG.md) for details."
+            & gh release create $tag $artifactPath "$publish\SHA256SUMS.txt" "$publish\BUILD.txt" `
+                --title $title $prerelease --notes $notes
+            if ($LASTEXITCODE -ne 0) { Write-Warning "gh release create failed (non-fatal)." }
+        } else {
+            Write-Warning "gh not found; skipped GitHub Release creation. Install gh or create the release manually."
+        }
     }
 
     Write-Host ""
     Write-Host "Published $artifact"
     Write-Host "SHA256   $hash"
-    Write-Host "Tag      $Version"
+    Write-Host "Tag      $tag"
 } finally {
     Pop-Location
 }
