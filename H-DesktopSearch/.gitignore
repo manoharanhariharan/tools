@@ -1,0 +1,15 @@
+# Rust
+/target/
+*.rs.bk
+*.pdb
+
+# Local tooling and editor state
+/promo/
+/REVIEW.md
+*.log
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json

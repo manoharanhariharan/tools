@@ -1,0 +1,6 @@
+# Clippy policy for H-DesktopSearch.
+#
+# The Win32 and index code has a few wide constructors; keep a useful ceiling
+# without rewriting their signatures.
+
+too-many-arguments-threshold = 8
