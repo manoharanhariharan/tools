@@ -1411,7 +1411,7 @@ impl HDesktopSearchApp {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("File", |ui| {
                     if ui
-                        .add(egui::Button::new("Re-index all drives").shortcut_text("F5"))
+                        .add(egui::Button::new("Re-index everything").shortcut_text("F5"))
                         .clicked()
                     {
                         self.rescan();
@@ -1616,7 +1616,7 @@ impl HDesktopSearchApp {
         if self.hits.is_empty() {
             let (title, hint, action) = if self.index.volumes.is_empty() && self.indexer.is_busy() {
                 (
-                    "Indexing drives…",
+                    "Indexing…",
                     "Building the first index in the background.",
                     None,
                 )
@@ -1624,8 +1624,8 @@ impl HDesktopSearchApp {
                 ("Searching…", "Results update as you type.", None)
             } else if self.index.volumes.is_empty() {
                 (
-                    "No drives indexed",
-                    "Choose at least one drive in Settings.",
+                    "Nothing indexed",
+                    "Choose a drive or add a folder in Settings.",
                     Some("Open settings"),
                 )
             } else if !self.query.trim().is_empty() {
@@ -2367,7 +2367,7 @@ impl HDesktopSearchApp {
                         ("Ctrl+F / Esc", "focus the search box / clear it"),
                         ("Tab", "switch between the search box and the results"),
                         ("F2", "toggle the preview pane"),
-                        ("F5", "re-index all drives"),
+                        ("F5", "Re-index everything"),
                         ("Ctrl+,", "open settings"),
                         ("? / Ctrl+/", "keyboard map"),
                     ];
@@ -2461,7 +2461,7 @@ impl HDesktopSearchApp {
                         (
                             "View & help",
                             &[
-                                ("F5", "Re-index all drives"),
+                                ("F5", "Re-index everything"),
                                 ("F1", "Search syntax & shortcuts"),
                                 ("?", "Toggle this keyboard map"),
                                 ("Ctrl+/", "Toggle this keyboard map"),

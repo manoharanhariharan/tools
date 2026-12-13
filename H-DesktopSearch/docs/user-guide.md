@@ -89,8 +89,9 @@ Settings says so.
 
 On start, each drive's index is loaded from the cache in `%LOCALAPPDATA%\H-DesktopSearch\index`,
 so the window is searchable in about a second. A drive is then re-indexed in the background when
-its cache is older than the configured age (default 60 minutes); **File → Re-index all drives**
-(F5) forces it. Results stay searchable while re-indexing runs.
+its cache is older than the configured age (default 60 minutes); **File → Re-index everything**
+(F5) forces it. Results stay searchable while re-indexing runs. Additional folders are not cached:
+they are walked again on each start.
 
 | Mode | When | Speed |
 | --- | --- | --- |
@@ -191,7 +192,7 @@ Right-click a result, use the preview pane buttons, or the keyboard:
 | `?` / `Ctrl+/` | Show or hide the keyboard map |
 | `F1` | Search syntax and shortcuts |
 | `F2` | Toggle the preview pane (not while editing in it) |
-| `F5` | Re-index all drives |
+| `F5` | Re-index everything |
 
 The selection keys, the `Enter` keys, `F4`, `Ctrl+E`, `Ctrl+Shift+C` and `Esc` act on the results
 while the search box or the preview text has focus. In the inline editor and the fields of
