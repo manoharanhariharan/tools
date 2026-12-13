@@ -17,7 +17,7 @@ use eframe::egui::{
 };
 use egui_extras::{Column, TableBuilder};
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -32,6 +32,7 @@ const KEY_HOTKEY: &str = "quick_search_hotkey";
 const KEY_CLOSE_NOTICE_SHOWN: &str = "close_notice_shown";
 const KEY_THEME: &str = "theme";
 const KEY_EXCLUDED_FOLDERS: &str = "excluded_folders";
+const KEY_EXTRA_FOLDERS: &str = "extra_folders";
 /// Upper end of the "re-index when older than" setting: one week.
 const MAX_AGE_LIMIT_MINUTES: u64 = 10_080;
 /// How long a status message stays in the status bar.
@@ -203,8 +204,8 @@ fn join_paths(paths: &[PathBuf]) -> String {
         .join("\n")
 }
 
-/// Trims and de-duplicates the excluded-folder list, normalizing separators on Windows so the
-/// same folder written with `/` or `\` is kept once.
+/// Trims and de-duplicates a folder list, normalizing separators on Windows so the same folder
+/// written with `/` or `\` is kept once, and dropping trailing separators so paths join cleanly.
 fn normalize_folder_list(paths: Vec<PathBuf>) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     for path in paths {
@@ -215,6 +216,17 @@ fn normalize_folder_list(paths: Vec<PathBuf>) -> Vec<PathBuf> {
         #[cfg(windows)]
         {
             s = s.replace('/', "\\");
+            // Keep drive roots (`D:\`) intact; trim separators from deeper paths so that
+            // `D:\Projects\` and `D:\Projects` are one entry.
+            if s.len() > 3 {
+                s = s.trim_end_matches('\\').to_string();
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            if s.len() > 1 {
+                s = s.trim_end_matches('/').to_string();
+            }
         }
         let path = PathBuf::from(s);
         let dup = out.iter().any(|e| {
@@ -233,6 +245,26 @@ fn normalize_folder_list(paths: Vec<PathBuf>) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+/// Synthetic volume letter for an additional folder. It comes from the Unicode private-use area,
+/// so it never collides with a real drive letter (and there is room for far more than 26 folders).
+fn extra_letter(index: usize) -> char {
+    char::from_u32(0xE000 + index as u32).unwrap_or('\u{E000}')
+}
+
+/// Turns the additional folders into drive-shaped units for the indexer.
+fn extra_drives(folders: &[PathBuf]) -> Vec<Drive> {
+    folders
+        .iter()
+        .enumerate()
+        .map(|(i, folder)| Drive {
+            letter: extra_letter(i),
+            filesystem: String::new(),
+            label: String::new(),
+            root: Some(folder.clone()),
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy)]
@@ -331,6 +363,10 @@ pub struct HDesktopSearchApp {
     excluded_folders: Vec<PathBuf>,
     /// The Settings text area for the excluded folders, edited in place.
     excluded_text: String,
+    /// Additional folder roots the user asked to index, beyond the fixed drives.
+    extra_folders: Vec<PathBuf>,
+    /// The Settings text area for the additional folders, edited in place.
+    extra_text: String,
     max_age_minutes: u64,
     theme: ThemeMode,
     show_settings: bool,
@@ -382,6 +418,8 @@ impl HDesktopSearchApp {
         let excluded_folders =
             normalize_folder_list(split_paths(&get(KEY_EXCLUDED_FOLDERS).unwrap_or_default()));
         indexer.set_excluded_folders(excluded_folders.clone());
+        let extra_folders =
+            normalize_folder_list(split_paths(&get(KEY_EXTRA_FOLDERS).unwrap_or_default()));
         let ctx = cc.egui_ctx.clone();
         let preview_loader = PreviewLoader::new(move || ctx.request_repaint());
 
@@ -391,7 +429,9 @@ impl HDesktopSearchApp {
             .filter(|d| !excluded.contains(&d.letter))
             .cloned()
             .collect();
-        indexer.start(included, Duration::from_secs(max_age_minutes * 60), false);
+        let mut units = included;
+        units.extend(extra_drives(&extra_folders));
+        indexer.start(units, Duration::from_secs(max_age_minutes * 60), false);
 
         let quick_search = get(KEY_QUICK_SEARCH).is_none_or(|s| s == "1");
         let hotkey = get(KEY_HOTKEY)
@@ -458,6 +498,8 @@ impl HDesktopSearchApp {
             excluded,
             excluded_folders: excluded_folders.clone(),
             excluded_text: join_paths(&excluded_folders),
+            extra_folders: extra_folders.clone(),
+            extra_text: join_paths(&extra_folders),
             max_age_minutes,
             theme: theme_mode,
             show_settings: false,
@@ -685,6 +727,13 @@ impl HDesktopSearchApp {
             .filter(|d| !self.excluded.contains(&d.letter))
             .cloned()
             .collect()
+    }
+
+    /// Every unit to index: the enabled drives plus the additional folders.
+    fn all_units(&self) -> Vec<Drive> {
+        let mut units = self.included_drives();
+        units.extend(extra_drives(&self.extra_folders));
+        units
     }
 
     // ── Background results ──
@@ -982,9 +1031,9 @@ impl HDesktopSearchApp {
     }
 
     fn rescan(&mut self) {
-        let drives = self.included_drives();
-        self.indexer.start(drives, self.max_age(), true);
-        self.set_status("Re-indexing all drives…");
+        let units = self.all_units();
+        self.indexer.start(units, self.max_age(), true);
+        self.set_status("Re-indexing all drives and folders…");
     }
 
     /// Replaces the excluded-folder list, syncs the Settings text and re-indexes immediately, so
@@ -995,6 +1044,65 @@ impl HDesktopSearchApp {
         self.indexer
             .set_excluded_folders(self.excluded_folders.clone());
         self.rescan();
+    }
+
+    /// The drive a folder lies on, when that drive is indexed as a whole. Indexing the folder as
+    /// an extra root would then list its files twice, so it is refused.
+    fn covered_drive(&self, folder: &Path) -> Option<char> {
+        #[cfg(windows)]
+        {
+            let s = folder.to_string_lossy();
+            let mut chars = s.chars();
+            let letter = chars.next()?.to_ascii_uppercase();
+            if chars.next() == Some(':') && !self.excluded.contains(&letter) {
+                return self
+                    .drives
+                    .iter()
+                    .find(|d| d.letter == letter)
+                    .map(|d| d.letter);
+            }
+        }
+        let _ = folder;
+        None
+    }
+
+    /// Replaces the additional-folder list, validates it, syncs the Settings text and indexes the
+    /// new roots immediately. Removed folders drop their volumes at once.
+    fn set_extra_folders(&mut self, folders: Vec<PathBuf>) {
+        for i in 0..self.extra_folders.len() {
+            let letter = extra_letter(i);
+            self.indexer.remove(letter);
+            self.index = self.index.without_volume(letter);
+        }
+        let mut kept = Vec::new();
+        let mut skipped = Vec::new();
+        for folder in normalize_folder_list(folders) {
+            if let Some(letter) = self.covered_drive(&folder) {
+                skipped.push(format!(
+                    "{} is already indexed with {letter}:",
+                    folder.display()
+                ));
+            } else if !folder.is_dir() {
+                skipped.push(format!("{} is not a readable folder", folder.display()));
+            } else {
+                kept.push(folder);
+            }
+        }
+        self.extra_folders = kept;
+        self.extra_text = join_paths(&self.extra_folders);
+        let units = extra_drives(&self.extra_folders);
+        let count = units.len();
+        self.indexer.start(units, self.max_age(), true);
+        self.publish_index();
+        self.submit_search();
+        if skipped.is_empty() {
+            self.set_status(format!("Indexing {count} additional folder(s)."));
+        } else {
+            self.set_status(format!(
+                "Indexing {count} additional folder(s); skipped: {}",
+                skipped.join("; ")
+            ));
+        }
     }
 
     /// Starts the elevated NTFS helper (UAC prompt) on a background thread. The window keeps
@@ -2039,6 +2147,7 @@ impl HDesktopSearchApp {
         let mut clear_cache = false;
         let mut picked_theme = None;
         let mut changed_exclusions = None;
+        let mut changed_extras = None;
         let (mut quick_toggled, mut hotkey_lost_focus) = (false, false);
         egui::Window::new("Settings")
             .open(&mut open)
@@ -2080,6 +2189,18 @@ impl HDesktopSearchApp {
                     if ui.checkbox(&mut on, label).changed() {
                         changed_drives.push((d.letter, on));
                     }
+                }
+                ui.add_space(10.0);
+
+                ui.strong("Additional folders");
+                ui.weak("One folder per line. Folders on a drive you already index, or inside one, are skipped.");
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.extra_text)
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY),
+                );
+                if ui.button("Add folders to index").clicked() {
+                    changed_extras = Some(split_paths(&self.extra_text));
                 }
                 ui.add_space(10.0);
 
@@ -2136,6 +2257,9 @@ impl HDesktopSearchApp {
         if let Some(folders) = changed_exclusions {
             self.set_excluded_folders(folders);
         }
+        if let Some(folders) = changed_extras {
+            self.set_extra_folders(folders);
+        }
         // However Settings closed (its button, Esc), the field went with it without losing focus.
         let settings_closed = std::mem::replace(&mut self.settings_shown, open) && !open;
 
@@ -2162,6 +2286,15 @@ impl HDesktopSearchApp {
                 self.excluded.remove(&letter);
                 if let Some(d) = self.drives.iter().find(|d| d.letter == letter).cloned() {
                     self.indexer.start(vec![d], self.max_age(), false);
+                }
+                // The whole drive is indexed again, so extra roots inside it would duplicate it.
+                if self
+                    .extra_folders
+                    .iter()
+                    .any(|f| self.covered_drive(f).is_some())
+                {
+                    let folders = self.extra_folders.clone();
+                    self.set_extra_folders(folders);
                 }
             } else {
                 self.excluded.insert(letter);
@@ -2475,10 +2608,22 @@ fn app_mark(ui: &mut egui::Ui) {
 
 fn drive_chip(ui: &mut egui::Ui, s: &crate::indexer::VolumeStatus) {
     use std::sync::atomic::Ordering;
-    let letter = volume_name(s.drive.letter);
+    // Extra folders are shown by name; a drive by its letter.
+    let (letter, full) = match &s.drive.root {
+        Some(p) => {
+            let full = p.display().to_string();
+            let name = p
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| full.clone());
+            (name, Some(full))
+        }
+        None => (volume_name(s.drive.letter), None),
+    };
     let progress = s.progress.load(Ordering::Relaxed);
     let total = s.total.load(Ordering::Relaxed);
-    let (text, color, tip) = match &s.phase {
+    let (text, color, mut tip) = match &s.phase {
         Phase::Waiting => (format!("{letter} …"), None, "Waiting".to_string()),
         Phase::Indexing(Source::Mft) => {
             let pct = (progress * 100).checked_div(total).unwrap_or(0);
@@ -2536,6 +2681,9 @@ fn drive_chip(ui: &mut egui::Ui, s: &crate::indexer::VolumeStatus) {
             format!("Indexing failed: {err}"),
         ),
     };
+    if let Some(full) = full {
+        tip = format!("{full}\n{tip}");
+    }
     let mut rt = RichText::new(text).small();
     if let Some(c) = color {
         rt = rt.color(c);
@@ -2672,6 +2820,7 @@ impl eframe::App for HDesktopSearchApp {
         storage.set_string(KEY_SORT, encode_sort(self.sort));
         storage.set_string(KEY_THEME, self.theme.key().into());
         storage.set_string(KEY_EXCLUDED_FOLDERS, join_paths(&self.excluded_folders));
+        storage.set_string(KEY_EXTRA_FOLDERS, join_paths(&self.extra_folders));
         storage.set_string(
             KEY_QUICK_SEARCH,
             if self.quick_search { "1" } else { "0" }.into(),
@@ -2903,5 +3052,40 @@ mod tests {
         let _ = frame(&ctx, Default::default(), &mut query, &mut other);
 
         assert_eq!(frame(&ctx, tab(), &mut query, &mut other), None);
+    }
+
+    #[test]
+    fn folder_lists_are_normalized_and_deduplicated() {
+        let paths = split_paths("  D:/Projects  \n\nD:\\Projects\\\nE:\\Data\\\\\n");
+        let normalized = normalize_folder_list(paths);
+        let text: Vec<String> = normalized
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        if cfg!(windows) {
+            assert_eq!(text, ["D:\\Projects", "E:\\Data"]);
+        } else {
+            assert_eq!(text, ["D:/Projects", "D:\\Projects\\", "E:\\Data\\\\"]);
+        }
+    }
+
+    #[test]
+    fn additional_folders_get_unique_volume_letters() {
+        let folders: Vec<PathBuf> = (0..80)
+            .map(|i| PathBuf::from(format!("D:\\f{i}")))
+            .collect();
+        let units = extra_drives(&folders);
+        assert_eq!(units.len(), folders.len());
+        let mut letters: Vec<char> = units.iter().map(|d| d.letter).collect();
+        letters.sort_unstable();
+        letters.dedup();
+        assert_eq!(
+            letters.len(),
+            folders.len(),
+            "volume letters must be unique"
+        );
+        // None of them can collide with the drive letters `fixed_drives` returns.
+        assert!(units.iter().all(|d| !d.letter.is_ascii()));
+        assert!(units.iter().all(|d| d.root.is_some() && !d.is_ntfs()));
     }
 }

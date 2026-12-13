@@ -16,11 +16,18 @@ pub struct Drive {
     pub letter: char,
     pub filesystem: String,
     pub label: String,
+    /// `Some(path)` marks an extra folder indexed with the folder scan (not a real drive); real
+    /// drives have `None`.
+    pub root: Option<PathBuf>,
 }
 
 impl Drive {
     pub fn is_ntfs(&self) -> bool {
-        self.filesystem.eq_ignore_ascii_case("NTFS")
+        self.root.is_none() && self.filesystem.eq_ignore_ascii_case("NTFS")
+    }
+
+    pub fn is_extra(&self) -> bool {
+        self.root.is_some()
     }
 }
 
@@ -240,10 +247,12 @@ impl Job {
 
     fn run(self) {
         let letter = self.drive.letter;
+        let is_extra = self.drive.is_extra();
         let mut have_index = self.has_index;
         let mut fresh = false;
 
         if !self.has_index
+            && !is_extra
             && self.excluded.is_empty()
             && let Ok(cached) = VolumeIndex::load(&cache_path(letter), letter)
         {
@@ -299,11 +308,18 @@ impl Job {
             });
             // Verbatim, so folders named `x.` or `x ` are listed themselves rather than their
             // `x` twin (or nothing): Win32 strips trailing dots and spaces from plain paths (FC-15).
-            let root = if cfg!(windows) {
+            let root: PathBuf = if let Some(extra) = self.drive.root.as_deref() {
+                crate::util::fs_path(&extra.to_string_lossy())
+            } else if cfg!(windows) {
                 crate::util::fs_path(&format!("{letter}:\\"))
             } else {
                 "/".into()
             };
+            let root_label = self
+                .drive
+                .root
+                .as_deref()
+                .map(|p| p.to_string_lossy().into_owned());
             result = walk::walk_volume(
                 letter,
                 &root,
@@ -312,17 +328,20 @@ impl Job {
                 &not_followed,
                 &self.cancel,
                 &self.excluded,
+                root_label.as_deref(),
             );
         }
 
         match result {
             Ok(v) => {
-                // A cancelled (superseded) job must not replace the newer job's cache.
                 let superseded = || self.cancel.load(Ordering::Relaxed);
-                let cache_error = v
-                    .save_unless(&cache_path(letter), &superseded)
-                    .err()
-                    .map(|e| e.to_string());
+                let cache_error = if is_extra {
+                    None
+                } else {
+                    v.save_unless(&cache_path(letter), &superseded)
+                        .err()
+                        .map(|e| e.to_string())
+                };
                 self.publish(v);
                 self.update(|s| {
                     s.refreshing = false;
@@ -410,6 +429,7 @@ pub fn fixed_drives() -> Vec<Drive> {
             letter,
             filesystem: if ok != 0 { text(&fs) } else { String::new() },
             label: if ok != 0 { text(&label) } else { String::new() },
+            root: None,
         });
     }
     if restore {
@@ -438,6 +458,7 @@ pub fn fixed_drives() -> Vec<Drive> {
         letter: '/',
         filesystem,
         label: String::new(),
+        root: None,
     }]
 }
 

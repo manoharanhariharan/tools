@@ -128,6 +128,7 @@ pub fn walk_volume(
     not_followed: &AtomicUsize,
     cancel: &AtomicBool,
     excluded: &[PathBuf],
+    root_label: Option<&str>,
 ) -> anyhow::Result<VolumeIndex> {
     let start = Instant::now();
     std::fs::read_dir(root)?; // fail early when the drive is not readable
@@ -150,7 +151,10 @@ pub fn walk_volume(
     work_tx.send((root.to_path_buf(), 0))?;
 
     let threads = (thread_count() / 2).max(2);
-    let mut builder = VolumeBuilder::new(letter);
+    let mut builder = match root_label {
+        Some(label) => VolumeBuilder::for_folder(letter, label.to_string()),
+        None => VolumeBuilder::new(letter),
+    };
 
     std::thread::scope(|s| {
         for _ in 0..threads {
@@ -363,6 +367,7 @@ mod tests {
             &AtomicUsize::new(0),
             &AtomicBool::new(false),
             &[],
+            None,
         )
         .unwrap();
         let _ = std::fs::remove_dir_all(&root);
@@ -410,6 +415,7 @@ mod tests {
             &AtomicUsize::new(0),
             &AtomicBool::new(false),
             &excluded,
+            None,
         )
         .unwrap();
         let _ = std::fs::remove_dir_all(&root);
@@ -449,6 +455,7 @@ mod tests {
             &AtomicUsize::new(0),
             &AtomicBool::new(false),
             &[],
+            None,
         )
         .unwrap();
         let _ = std::fs::remove_dir_all(&root);
@@ -465,6 +472,43 @@ mod tests {
         assert_eq!(path_of("inner.txt"), [r"T:\sub.\inner.txt"]);
         assert_eq!(path_of("real.txt"), [r"T:\sub2.\real.txt"]);
         assert_eq!(path_of("decoy.txt"), [r"T:\sub2\decoy.txt"]);
+    }
+
+    /// An extra indexed folder is its own volume: every path starts with the folder's real root,
+    /// not with a drive letter.
+    #[test]
+    fn extra_folders_prefix_paths_with_their_real_root() {
+        let root = std::env::temp_dir().join(format!(
+            "h-desktop-search-walk-extra-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub").join("leaf.txt"), "x").unwrap();
+
+        let label = root.to_string_lossy().into_owned();
+        let skipped = AtomicUsize::new(0);
+        let v = walk_volume(
+            '\u{E000}',
+            &root,
+            &AtomicUsize::new(0),
+            &skipped,
+            &AtomicUsize::new(0),
+            &AtomicBool::new(false),
+            &[],
+            Some(&label),
+        )
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+
+        let leaf = v
+            .by_name
+            .iter()
+            .copied()
+            .find(|&i| v.name(i) == "leaf.txt")
+            .expect("leaf.txt is indexed");
+        assert_eq!(v.full_path(leaf), format!("{label}{SEP}sub{SEP}leaf.txt"));
+        assert_eq!(v.root, label);
     }
 
     /// Junctions (like mount points and directory symbolic links) are listed but not walked, and
@@ -497,6 +541,7 @@ mod tests {
             &not_followed,
             &AtomicBool::new(false),
             &[],
+            None,
         )
         .unwrap();
         let _ = std::fs::remove_dir(root.join("link"));
@@ -532,6 +577,7 @@ mod tests {
             &not_followed,
             &AtomicBool::new(false),
             &[],
+            None,
         )
         .unwrap();
         let _ = std::fs::remove_dir_all(&root);
@@ -708,6 +754,7 @@ mod bench {
             &AtomicUsize::new(0),
             &AtomicBool::new(false),
             &[],
+            None,
         )
         .unwrap();
         eprintln!(

@@ -38,6 +38,10 @@ All notable changes to this project are documented here. The format follows
   right-clicking a folder result and choosing "Exclude folder from index". Edits apply and
   re-index immediately; while exclusions are set, drives are indexed with the folder scan so the
   exclusions are always honored.
+- Additional folders: index folder roots outside the fixed drives (removable and network volumes,
+  or folders on an excluded drive) as volumes of their own from Settings. Paths keep their real
+  root, edits apply immediately, and folders already covered by an indexed drive are refused to
+  avoid duplicate results.
 - Settings for the editor command, which drives to index and cache age; window size, sort,
   search options and theme persist between sessions.
 - User guide, architecture notes and an opt-in benchmark (`H_DESKTOP_SEARCH_BENCH_ROOT`).

@@ -23,6 +23,11 @@ Each drive is one immutable `VolumeIndex`, shared through `Arc` and swapped atom
 re-index completes. Entries are fixed-size structs (parent id, attributes, size, FILETIME,
 offsets into two string arenas: original names and lowercased names). Entry 0 is the drive root;
 full paths are rebuilt on demand by walking parent ids, so no path strings are stored.
+A `VolumeIndex` also carries its `root` string. For a drive that is the `X:` prefix; for an
+additional folder indexed from Settings it is the folder's real path, so paths come out as
+`D:\Projects\tool\main.rs` without a synthetic drive letter. Additional folders are indexed with
+the folder scan, are not cached, and use private-use characters as their volume key (never a
+drive letter).
 
 Four sort orders (`by_name`, `by_path`, `by_size`, `by_date`) are precomputed with a parallel
 merge sort when the index is built, one after another so a build never runs more sort threads
@@ -98,11 +103,12 @@ Folder sizes are the sum of all files below them, propagated up the parent chain
 - **Local time** — on Windows `util` converts with the system time zone API; on Linux and macOS
   with the C library (`localtime_r`, `mktime` through `libc`, a dependency outside Windows only),
   so the Date Modified column and `dm:` dates follow `TZ` or `/etc/localtime`.
-- **Indexer** (`indexer.rs`) — one thread per drive: load the cache and publish it, then rebuild
-  if the cache is missing or too old (MFT for NTFS drives when the helper runs or the window
-  itself is elevated, else walk, with walk as the fallback when the MFT read fails or panics),
-  save the cache and publish again. Each drive has its own cancel flag. Progress is exposed through
-  atomics that the status bar reads.
+- **Indexer** (`indexer.rs`) — one thread per indexed unit (a drive or an additional folder): load
+  the cache and publish it, then rebuild if the cache is missing or too old (MFT for NTFS drives
+  when the helper runs or the window itself is elevated, else walk, with walk as the fallback when
+  the MFT read fails or panics), save the cache and publish again. Additional folders are always
+  walked and never cached, and exclusions force the walk so they are honored.
+  Each unit has its own cancel flag. Progress is exposed through atomics that the status bar reads.
 - **NTFS helper** (`mft_helper.rs`) — the window never needs administrator rights.
   - **Start.** *Fast NTFS indexing* creates a named pipe with a random name, single instance
     (`FILE_FLAG_FIRST_PIPE_INSTANCE`) and local only, then starts `H-DesktopSearch.exe --mft-helper

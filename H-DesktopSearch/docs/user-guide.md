@@ -209,7 +209,12 @@ them to the external editor, since those would act on a different item.
 
 - **Appearance** — pick a theme. The palette covers the top bar, search box, results table,
   preview pane, dialogs and status bar.
-- **Excluded folders** — one folder per line. A folder and everything under it are left out of the
+- **Additional folders** - one folder per line. These roots are indexed on their own, which is how
+  to index a removable or network folder, or a folder on a drive you excluded. Press **Add folders
+  to index**; the change applies immediately. Folders on a drive that is already indexed as a
+  whole are refused (their files would be listed twice), as are paths that are not readable
+  folders.
+- **Excluded folders** - one folder per line. A folder and everything under it are left out of the
   index. Press **Apply exclusions** to save; the change re-indexes and reflects immediately. You
   can also right-click a folder result and choose **Exclude folder from index**. While any folder
   is excluded, Fast NTFS indexing is disabled and drives are indexed with the folder scan so the

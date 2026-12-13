@@ -73,6 +73,9 @@ impl Source {
 
 pub struct VolumeIndex {
     pub letter: char,
+    /// The absolute root this volume's paths start from: `C:` for a drive, the file-system root
+    /// `/` elsewhere, or the full path of an extra indexed folder.
+    pub root: String,
     pub source: Source,
     pub built_at: SystemTime,
     pub build_time: Duration,
@@ -137,14 +140,7 @@ impl VolumeIndex {
         } else {
             &heap[..]
         };
-        if cfg!(windows) {
-            buf.push(if lowercase {
-                self.letter.to_ascii_lowercase()
-            } else {
-                self.letter
-            });
-            buf.push(':');
-        }
+        self.write_prefix(buf, lowercase);
         if chain.is_empty() {
             buf.push(SEP);
         }
@@ -155,6 +151,27 @@ impl VolumeIndex {
             } else {
                 self.name(id)
             });
+        }
+    }
+
+    /// Appends the volume's root prefix: `X:` for a drive on Windows, nothing for the `/` root
+    /// elsewhere, or the full root path for an extra indexed folder.
+    pub fn write_prefix(&self, buf: &mut String, lowercase: bool) {
+        if self.root == volume_name(self.letter) {
+            // A drive volume.
+            if cfg!(windows) {
+                buf.push(if lowercase {
+                    self.letter.to_ascii_lowercase()
+                } else {
+                    self.letter
+                });
+                buf.push(':');
+            }
+        } else if lowercase {
+            // An extra folder: its full path is the prefix (case-folded when matching).
+            buf.push_str(&self.root.to_lowercase());
+        } else {
+            buf.push_str(&self.root);
         }
     }
 
@@ -235,6 +252,7 @@ impl Index {
 
 pub struct VolumeBuilder {
     letter: char,
+    root: String,
     names: String,
     lower: String,
     entries: Vec<Entry>,
@@ -249,6 +267,7 @@ impl VolumeBuilder {
     pub fn new(letter: char) -> Self {
         let mut b = Self {
             letter,
+            root: volume_name(letter),
             names: String::with_capacity(1 << 20),
             lower: String::with_capacity(1 << 20),
             entries: Vec::with_capacity(1 << 16),
@@ -256,6 +275,22 @@ impl VolumeBuilder {
             full: false,
         };
         b.push(&volume_name(letter), NONE, ATTR_DIRECTORY, 0, 0);
+        b
+    }
+
+    /// Creates a builder for an extra indexed folder: its paths start from `root`, and it is not
+    /// cached (the `letter` is only a unique key for identity and sorting).
+    pub fn for_folder(letter: char, root: String) -> Self {
+        let mut b = Self {
+            letter,
+            root: root.clone(),
+            names: String::with_capacity(1 << 16),
+            lower: String::with_capacity(1 << 16),
+            entries: Vec::with_capacity(1 << 12),
+            arena_limit: u32::MAX as usize,
+            full: false,
+        };
+        b.push(&root, NONE, ATTR_DIRECTORY, 0, 0);
         b
     }
 
@@ -403,6 +438,7 @@ impl VolumeBuilder {
 
         VolumeIndex {
             letter: self.letter,
+            root: self.root,
             source,
             built_at: SystemTime::now(),
             build_time,
@@ -942,6 +978,7 @@ impl VolumeIndex {
         let by_name = orders.pop().unwrap();
         Ok(VolumeIndex {
             letter,
+            root: volume_name(letter),
             source,
             built_at,
             build_time,

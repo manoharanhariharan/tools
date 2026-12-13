@@ -53,6 +53,8 @@ filters millions of entries on every keystroke.
   quick-search bar keys.
 - **Folder exclusions.** Exclude any folder (and everything under it) from the index — from
   Settings, or by right-clicking a folder result and choosing **Exclude folder from index**.
+- **Additional folders.** Index folder roots outside the fixed drives (removable or network
+  volumes, or folders on a drive you excluded) from Settings; edits apply immediately.
 
 ## Platforms
 

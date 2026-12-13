@@ -510,23 +510,19 @@ struct DirChain {
     ids: Vec<u32>,
     ends: Vec<usize>,
     position: HashMap<u32, usize>,
-    /// `x:` (on Windows) followed by `\name` for each folder in `ids`.
+    /// The volume's root prefix (`x:` on Windows, nothing for the `/` root, or an extra folder's
+    /// full path) followed by `\name` for each folder in `ids`.
     path: String,
+    /// Length of the volume prefix at the start of `path`, set when the prefix is first written.
+    prefix_len: usize,
     walked: Vec<u32>,
 }
 
-/// Length of the volume prefix of a path: `x:` on Windows, nothing elsewhere.
-const PREFIX_LEN: usize = if cfg!(windows) { 2 } else { 0 };
-
 impl DirChain {
     fn folder_path<'a>(&'a mut self, v: &VolumeIndex, dir: u32, lowercase: bool) -> &'a str {
-        if cfg!(windows) && self.path.is_empty() {
-            self.path.push(if lowercase {
-                v.letter.to_ascii_lowercase()
-            } else {
-                v.letter
-            });
-            self.path.push(':');
+        if self.path.is_empty() {
+            v.write_prefix(&mut self.path, lowercase);
+            self.prefix_len = self.path.len();
         }
         // Climb from `dir` to the nearest folder already on the chain, or to the root.
         self.walked.clear();
@@ -546,7 +542,7 @@ impl DirChain {
         }
         self.ends.truncate(keep);
         self.path
-            .truncate(self.ends.last().copied().unwrap_or(PREFIX_LEN));
+            .truncate(self.ends.last().copied().unwrap_or(self.prefix_len));
         for &id in self.walked.iter().rev() {
             self.path.push(SEP);
             self.path.push_str(if lowercase {
@@ -1243,10 +1239,55 @@ mod tests {
         b.finish(Source::Walk, Duration::ZERO)
     }
 
+    /// An additional folder volume: paths start with the folder's real root, not a drive letter.
+    fn extra_folder() -> VolumeIndex {
+        let root = if cfg!(windows) {
+            "D:\\Projects"
+        } else {
+            "/data/projects"
+        };
+        let mut b = VolumeBuilder::for_folder('\u{E000}', root.into());
+        let dir = b.push("src", 0, ATTR_DIRECTORY, 0, 0);
+        b.push("main.rs", dir, 0, 10, 0);
+        b.finish(Source::Walk, Duration::ZERO)
+    }
+
+    #[test]
+    fn extra_folder_paths_start_with_their_real_root() {
+        let v = extra_folder();
+        let main = v
+            .by_name
+            .iter()
+            .copied()
+            .find(|&i| v.name(i) == "main.rs")
+            .expect("main.rs is indexed");
+        let root = if cfg!(windows) {
+            "D:\\Projects"
+        } else {
+            "/data/projects"
+        };
+        assert_eq!(v.full_path(main), format!("{root}{SEP}src{SEP}main.rs"));
+        assert_eq!(v.root, root);
+    }
+
+    /// Path terms match the real folder root of an additional folder, and the padded prefix
+    /// stays consistent with `full_path` in every sort order.
+    #[test]
+    fn path_queries_match_extra_folder_roots() {
+        let v = extra_folder();
+        let index = Index::default().with_volume(Arc::new(v));
+        let q = Query::parse("path:projects", SearchOptions::default()).unwrap();
+        let hits = search(&index, &q, Sort::default(), &|| false).unwrap();
+        assert!(
+            !hits.is_empty(),
+            "the folder root and its entries should match path:projects"
+        );
+    }
+
     /// FC-12: incrementally built paths equal `full_path` in every order, both cases.
     #[test]
     fn scratch_paths_match_full_paths() {
-        for v in [chain(60), sample()] {
+        for v in [chain(60), sample(), extra_folder()] {
             for key in [
                 SortKey::Name,
                 SortKey::Path,
