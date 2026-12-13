@@ -821,7 +821,7 @@ impl VolumeIndex {
         }
     }
 
-    /// Reads the cache of drive `letter`. H-DesktopSearch malformed is an `InvalidData` error rather
+    /// Reads the cache of drive `letter`. A malformed cache is an `InvalidData` error rather
     /// than a panic, so a corrupt or foreign cache is ignored and rebuilt.
     pub fn load(path: &Path, letter: char) -> io::Result<VolumeIndex> {
         let data = read_with_budget(path, MAX_CACHE_BYTES)?;
