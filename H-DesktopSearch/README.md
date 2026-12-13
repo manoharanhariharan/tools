@@ -51,6 +51,8 @@ filters millions of entries on every keystroke.
   High Contrast, with live swatches in Settings and a quick picker in the top bar.
 - **Keyboard map.** Press **?** or **Ctrl+/** anywhere to see every shortcut, including the
   quick-search bar keys.
+- **Folder exclusions.** Exclude any folder (and everything under it) from the index — from
+  Settings, or by right-clicking a folder result and choosing **Exclude folder from index**.
 
 ## Platforms
 

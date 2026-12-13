@@ -31,6 +31,7 @@ const KEY_QUICK_SEARCH: &str = "quick_search";
 const KEY_HOTKEY: &str = "quick_search_hotkey";
 const KEY_CLOSE_NOTICE_SHOWN: &str = "close_notice_shown";
 const KEY_THEME: &str = "theme";
+const KEY_EXCLUDED_FOLDERS: &str = "excluded_folders";
 /// Upper end of the "re-index when older than" setting: one week.
 const MAX_AGE_LIMIT_MINUTES: u64 = 10_080;
 /// How long a status message stays in the status bar.
@@ -185,6 +186,55 @@ fn options_to_save(options: SearchOptions, before_bar: Option<SearchOptions>) ->
     }
 }
 
+/// One excluded folder per line, in the text area of Settings.
+fn split_paths(text: &str) -> Vec<PathBuf> {
+    text.lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .collect()
+}
+
+fn join_paths(paths: &[PathBuf]) -> String {
+    paths
+        .iter()
+        .map(|p| p.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Trims and de-duplicates the excluded-folder list, normalizing separators on Windows so the
+/// same folder written with `/` or `\` is kept once.
+fn normalize_folder_list(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for path in paths {
+        let mut s = path.to_string_lossy().trim().to_string();
+        if s.is_empty() {
+            continue;
+        }
+        #[cfg(windows)]
+        {
+            s = s.replace('/', "\\");
+        }
+        let path = PathBuf::from(s);
+        let dup = out.iter().any(|e| {
+            #[cfg(windows)]
+            {
+                e.to_string_lossy()
+                    .eq_ignore_ascii_case(&path.to_string_lossy())
+            }
+            #[cfg(not(windows))]
+            {
+                e.to_string_lossy() == path.to_string_lossy()
+            }
+        });
+        if !dup {
+            out.push(path);
+        }
+    }
+    out
+}
+
 #[derive(Clone, Copy)]
 enum RowAction {
     Open,
@@ -194,6 +244,7 @@ enum RowAction {
     EditExternal,
     CopyPath,
     CopyName,
+    ExcludeFolder,
 }
 
 pub struct HDesktopSearchApp {
@@ -276,6 +327,10 @@ pub struct HDesktopSearchApp {
         std::sync::mpsc::Receiver<EditorConfirm>,
     ),
     excluded: BTreeSet<char>,
+    /// Folders (and their contents) the user excluded from the index.
+    excluded_folders: Vec<PathBuf>,
+    /// The Settings text area for the excluded folders, edited in place.
+    excluded_text: String,
     max_age_minutes: u64,
     theme: ThemeMode,
     show_settings: bool,
@@ -324,6 +379,9 @@ impl HDesktopSearchApp {
         let searcher = Searcher::new(move || ctx.request_repaint());
         let ctx = cc.egui_ctx.clone();
         let mut indexer = Indexer::new(move || ctx.request_repaint());
+        let excluded_folders =
+            normalize_folder_list(split_paths(&get(KEY_EXCLUDED_FOLDERS).unwrap_or_default()));
+        indexer.set_excluded_folders(excluded_folders.clone());
         let ctx = cc.egui_ctx.clone();
         let preview_loader = PreviewLoader::new(move || ctx.request_repaint());
 
@@ -398,6 +456,8 @@ impl HDesktopSearchApp {
             shell_errors,
             editor_resolved: std::sync::mpsc::channel(),
             excluded,
+            excluded_folders: excluded_folders.clone(),
+            excluded_text: join_paths(&excluded_folders),
             max_age_minutes,
             theme: theme_mode,
             show_settings: false,
@@ -861,6 +921,13 @@ impl HDesktopSearchApp {
                 }
                 Ok(())
             }
+            RowAction::ExcludeFolder => {
+                let mut folders = self.excluded_folders.clone();
+                folders.push(PathBuf::from(&full));
+                self.set_excluded_folders(folders);
+                self.set_status(format!("Excluded folder from index: {full}"));
+                Ok(())
+            }
         };
         if let Err(e) = result {
             self.set_status(format!("Failed: {e}"));
@@ -918,6 +985,16 @@ impl HDesktopSearchApp {
         let drives = self.included_drives();
         self.indexer.start(drives, self.max_age(), true);
         self.set_status("Re-indexing all drives…");
+    }
+
+    /// Replaces the excluded-folder list, syncs the Settings text and re-indexes immediately, so
+    /// the change is reflected without a restart.
+    fn set_excluded_folders(&mut self, folders: Vec<PathBuf>) {
+        self.excluded_folders = normalize_folder_list(folders);
+        self.excluded_text = join_paths(&self.excluded_folders);
+        self.indexer
+            .set_excluded_folders(self.excluded_folders.clone());
+        self.rescan();
     }
 
     /// Starts the elevated NTFS helper (UAC prompt) on a background thread. The window keeps
@@ -1608,11 +1685,13 @@ impl HDesktopSearchApp {
                             ("Copy full path", RowAction::CopyPath),
                             ("Copy name", RowAction::CopyName),
                             ("Properties", RowAction::Properties),
+                            ("Exclude folder from index", RowAction::ExcludeFolder),
                         ];
                         for (label, act) in items {
                             if matches!(act, RowAction::EditInline | RowAction::EditExternal)
                                 && e.is_dir()
                                 || matches!(act, RowAction::Properties) && !cfg!(windows)
+                                || matches!(act, RowAction::ExcludeFolder) && !e.is_dir()
                             {
                                 continue;
                             }
@@ -1959,6 +2038,7 @@ impl HDesktopSearchApp {
         let mut changed_drives: Vec<(char, bool)> = Vec::new();
         let mut clear_cache = false;
         let mut picked_theme = None;
+        let mut changed_exclusions = None;
         let (mut quick_toggled, mut hotkey_lost_focus) = (false, false);
         egui::Window::new("Settings")
             .open(&mut open)
@@ -2003,6 +2083,21 @@ impl HDesktopSearchApp {
                 }
                 ui.add_space(10.0);
 
+                ui.strong("Excluded folders");
+                ui.weak("One folder per line. A folder and everything under it are not indexed.");
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.excluded_text)
+                        .desired_rows(4)
+                        .desired_width(f32::INFINITY),
+                );
+                if ui.button("Apply exclusions").clicked() {
+                    changed_exclusions = Some(split_paths(&self.excluded_text));
+                }
+                if self.indexer.has_exclusions() {
+                    ui.weak("Fast NTFS indexing is disabled while folders are excluded.");
+                }
+                ui.add_space(10.0);
+
                 ui.strong("Index");
                 ui.horizontal(|ui| {
                     ui.label("Re-index on startup when older than");
@@ -2037,6 +2132,9 @@ impl HDesktopSearchApp {
         self.show_settings = open;
         if let Some(mode) = picked_theme {
             self.choose_theme(ctx, mode);
+        }
+        if let Some(folders) = changed_exclusions {
+            self.set_excluded_folders(folders);
         }
         // However Settings closed (its button, Esc), the field went with it without losing focus.
         let settings_closed = std::mem::replace(&mut self.settings_shown, open) && !open;
@@ -2573,6 +2671,7 @@ impl eframe::App for HDesktopSearchApp {
         storage.set_string(KEY_OPTIONS, flags);
         storage.set_string(KEY_SORT, encode_sort(self.sort));
         storage.set_string(KEY_THEME, self.theme.key().into());
+        storage.set_string(KEY_EXCLUDED_FOLDERS, join_paths(&self.excluded_folders));
         storage.set_string(
             KEY_QUICK_SEARCH,
             if self.quick_search { "1" } else { "0" }.into(),

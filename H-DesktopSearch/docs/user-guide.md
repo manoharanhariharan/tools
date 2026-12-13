@@ -209,6 +209,11 @@ them to the external editor, since those would act on a different item.
 
 - **Appearance** — pick a theme. The palette covers the top bar, search box, results table,
   preview pane, dialogs and status bar.
+- **Excluded folders** — one folder per line. A folder and everything under it are left out of the
+  index. Press **Apply exclusions** to save; the change re-indexes and reflects immediately. You
+  can also right-click a folder result and choose **Exclude folder from index**. While any folder
+  is excluded, Fast NTFS indexing is disabled and drives are indexed with the folder scan so the
+  exclusions are always honored.
 - **External editor** — command line used by Ctrl+E; the file path is appended. The program must
   be an `.exe`, `.com`, `.bat` or `.cmd` on `PATH` or a full path (quote paths with spaces, e.g.
   `"C:\Program Files\Editor\editor.exe" -n`). It runs directly, not through a shell. It is never

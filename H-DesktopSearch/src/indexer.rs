@@ -6,6 +6,7 @@ use crate::mft_helper::MftHelper;
 use crate::{mft, walk};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
@@ -67,6 +68,8 @@ pub struct Indexer {
     pub elevated: bool,
     /// The elevated NTFS helper, when the user started it (FC-18).
     helper: Option<Arc<MftHelper>>,
+    /// Folders the user excluded from the index, shared with every running and future job.
+    excluded: Arc<Vec<PathBuf>>,
     notify: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -80,8 +83,21 @@ impl Indexer {
             cancels: BTreeMap::new(),
             elevated: is_elevated(),
             helper: None,
+            excluded: Arc::new(Vec::new()),
             notify: Arc::new(notify),
         }
+    }
+
+    /// Replaces the excluded-folder list. Jobs started afterwards honor it; existing jobs keep
+    /// the list they were started with, so callers re-index after changing it.
+    pub fn set_excluded_folders(&mut self, excluded: Vec<PathBuf>) {
+        self.excluded = Arc::new(excluded);
+    }
+
+    /// Whether any folder is excluded (fast NTFS indexing is disabled while exclusions are set,
+    /// because the master file table reader indexes whole volumes).
+    pub fn has_exclusions(&self) -> bool {
+        !self.excluded.is_empty()
     }
 
     /// Uses `helper` to read NTFS drives from the next job on.
@@ -145,6 +161,7 @@ impl Indexer {
                 cancel,
                 elevated: self.elevated,
                 helper: self.helper.clone(),
+                excluded: Arc::clone(&self.excluded),
                 notify: Arc::clone(&self.notify),
                 progress: st.progress,
                 total: st.total,
@@ -180,6 +197,7 @@ struct Job {
     cancel: Arc<AtomicBool>,
     elevated: bool,
     helper: Option<Arc<MftHelper>>,
+    excluded: Arc<Vec<PathBuf>>,
     notify: Arc<dyn Fn() + Send + Sync>,
     progress: Arc<AtomicUsize>,
     total: Arc<AtomicUsize>,
@@ -226,6 +244,7 @@ impl Job {
         let mut fresh = false;
 
         if !self.has_index
+            && self.excluded.is_empty()
             && let Ok(cached) = VolumeIndex::load(&cache_path(letter), letter)
         {
             let age = cached.built_at.elapsed().unwrap_or(Duration::MAX);
@@ -238,7 +257,10 @@ impl Job {
         }
 
         let helper = self.helper.as_ref().filter(|h| h.is_alive());
-        let use_mft = self.drive.is_ntfs() && (self.elevated || helper.is_some());
+        // Excluded folders are honored by the folder scan; the MFT reader indexes whole volumes,
+        // so it is not used while any exclusion is set.
+        let use_mft =
+            self.drive.is_ntfs() && (self.elevated || helper.is_some()) && self.excluded.is_empty();
         self.update(|s| {
             if have_index {
                 s.refreshing = true;
@@ -289,6 +311,7 @@ impl Job {
                 &skipped,
                 &not_followed,
                 &self.cancel,
+                &self.excluded,
             );
         }
 

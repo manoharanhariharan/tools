@@ -3,6 +3,7 @@
 use crate::index::{
     ATTR_DIRECTORY, ATTR_REPARSE_POINT, NONE, Source, VolumeBuilder, VolumeIndex, thread_count,
 };
+use crate::util::SEP;
 use crossbeam_channel::{RecvTimeoutError, Sender, bounded, unbounded};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
@@ -29,6 +30,42 @@ const PSEUDO_FOLDERS: &[&str] = if cfg!(windows) {
     &["/proc", "/sys", "/dev", "/run"]
 };
 
+/// Normalizes a path for exclusion comparison: verbatim prefixes and separators are made
+/// uniform, trailing separators are dropped, and case is folded on Windows (which is
+/// case-insensitive) but not elsewhere.
+fn norm_for_exclude(path: &Path) -> String {
+    let mut s = path.to_string_lossy().into_owned();
+    #[cfg(windows)]
+    {
+        s = s.replace('/', "\\");
+        if let Some(stripped) = s.strip_prefix(r"\\?\") {
+            s = stripped.to_string();
+        }
+        s = s.trim_end_matches('\\').to_ascii_lowercase();
+    }
+    #[cfg(not(windows))]
+    {
+        s = s.trim_end_matches('/').to_string();
+    }
+    s
+}
+
+/// Whether `path` is an excluded folder or lies below one. Excluded folders are dropped whole,
+/// so neither the folder itself nor its children are indexed.
+fn is_excluded(path: &Path, excluded: &[PathBuf]) -> bool {
+    if excluded.is_empty() {
+        return false;
+    }
+    let n = norm_for_exclude(path);
+    excluded.iter().any(|e| {
+        let m = norm_for_exclude(e);
+        n == m
+            || (n.len() > m.len()
+                && n.as_bytes()[m.len()] == SEP as u8
+                && n.starts_with(m.as_str()))
+    })
+}
+
 /// State every worker shares.
 struct Shared<'a> {
     next_id: AtomicU32,
@@ -41,6 +78,8 @@ struct Shared<'a> {
     /// folders already walked under another path.
     not_followed: &'a AtomicUsize,
     cancel: &'a AtomicBool,
+    /// Folders (and their contents) the user excluded from the index.
+    excluded: &'a [PathBuf],
     /// `(device, inode)` of every folder walked. A bind mount can show a folder inside itself
     /// (`mount --bind / /mnt/root`), which would be walked forever; Windows has no such loops,
     /// since reparse points are never entered.
@@ -88,6 +127,7 @@ pub fn walk_volume(
     skipped: &AtomicUsize,
     not_followed: &AtomicUsize,
     cancel: &AtomicBool,
+    excluded: &[PathBuf],
 ) -> anyhow::Result<VolumeIndex> {
     let start = Instant::now();
     std::fs::read_dir(root)?; // fail early when the drive is not readable
@@ -99,6 +139,7 @@ pub fn walk_volume(
         skipped,
         not_followed,
         cancel,
+        excluded,
         #[cfg(unix)]
         visited: Default::default(),
     };
@@ -215,6 +256,10 @@ fn read_one_dir(
         let pseudo = PSEUDO_FOLDERS.iter().any(|p| path == Path::new(p));
         let is_dir = attrs & ATTR_DIRECTORY != 0;
         let reparse = attrs & ATTR_REPARSE_POINT != 0;
+        // A folder the user excluded is dropped whole: not listed and not entered.
+        if is_dir && is_excluded(&path, shared.excluded) {
+            continue;
+        }
         if !lossy && !pseudo && is_dir && !reparse && shared.first_visit(&meta) {
             shared.pending.fetch_add(1, Ordering::AcqRel);
             let job = (path, idx);
@@ -317,6 +362,7 @@ mod tests {
             &skipped,
             &AtomicUsize::new(0),
             &AtomicBool::new(false),
+            &[],
         )
         .unwrap();
         let _ = std::fs::remove_dir_all(&root);
@@ -337,6 +383,45 @@ mod tests {
             .find(|&i| v.name(i) == "a")
             .unwrap();
         assert_eq!(v.entry(a).size, 17);
+    }
+
+    /// A folder the user excluded is dropped whole: neither the folder itself nor its children
+    /// appear in the index.
+    #[test]
+    fn excluded_folders_are_not_indexed() {
+        let root = std::env::temp_dir().join(format!(
+            "h-desktop-search-walk-excluded-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("keep").join("inner")).unwrap();
+        std::fs::create_dir_all(root.join("skip").join("hidden")).unwrap();
+        std::fs::write(root.join("keep").join("one.txt"), "").unwrap();
+        std::fs::write(root.join("keep").join("inner").join("two.txt"), "").unwrap();
+        std::fs::write(root.join("skip").join("hidden").join("three.txt"), "").unwrap();
+
+        let excluded = vec![root.join("skip")];
+        let skipped = AtomicUsize::new(0);
+        let v = walk_volume(
+            'T',
+            &root,
+            &AtomicUsize::new(0),
+            &skipped,
+            &AtomicUsize::new(0),
+            &AtomicBool::new(false),
+            &excluded,
+        )
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+
+        let names: Vec<String> = v.by_name.iter().map(|&i| v.name(i).to_string()).collect();
+        assert!(names.iter().any(|n| n == "one.txt" || n == "two.txt"));
+        assert!(
+            !names
+                .iter()
+                .any(|n| n == "skip" || n == "hidden" || n == "three.txt"),
+            "excluded subtree leaked into the index: {names:?}"
+        );
     }
 
     /// FC-15: from a verbatim root, a folder named `sub.` is listed itself. With a plain root its
@@ -363,6 +448,7 @@ mod tests {
             &skipped,
             &AtomicUsize::new(0),
             &AtomicBool::new(false),
+            &[],
         )
         .unwrap();
         let _ = std::fs::remove_dir_all(&root);
@@ -410,6 +496,7 @@ mod tests {
             &skipped,
             &not_followed,
             &AtomicBool::new(false),
+            &[],
         )
         .unwrap();
         let _ = std::fs::remove_dir(root.join("link"));
@@ -444,6 +531,7 @@ mod tests {
             &skipped,
             &not_followed,
             &AtomicBool::new(false),
+            &[],
         )
         .unwrap();
         let _ = std::fs::remove_dir_all(&root);
@@ -472,6 +560,7 @@ mod tests {
             skipped,
             not_followed: &AtomicUsize::new(0),
             cancel,
+            excluded: &[],
             #[cfg(unix)]
             visited: Default::default(),
         };
@@ -546,6 +635,7 @@ mod tests {
             skipped: &skipped,
             not_followed: &not_followed,
             cancel: &AtomicBool::new(false),
+            excluded: &[],
             #[cfg(unix)]
             visited: Default::default(),
         };
@@ -617,6 +707,7 @@ mod bench {
             &AtomicUsize::new(0),
             &AtomicUsize::new(0),
             &AtomicBool::new(false),
+            &[],
         )
         .unwrap();
         eprintln!(

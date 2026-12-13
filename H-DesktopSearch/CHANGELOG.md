@@ -34,6 +34,10 @@ All notable changes to this project are documented here. The format follows
 - A keyboard map window (`?` or `Ctrl+/`, also View > Keyboard map) that groups every shortcut,
   including the Windows quick-search bar keys.
 - `Ctrl+,` opens Settings.
+- Folder exclusions: exclude a folder (and its contents) from the index from Settings, or by
+  right-clicking a folder result and choosing "Exclude folder from index". Edits apply and
+  re-index immediately; while exclusions are set, drives are indexed with the folder scan so the
+  exclusions are always honored.
 - Settings for the editor command, which drives to index and cache age; window size, sort,
   search options and theme persist between sessions.
 - User guide, architecture notes and an opt-in benchmark (`H_DESKTOP_SEARCH_BENCH_ROOT`).
