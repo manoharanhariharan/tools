@@ -14,6 +14,7 @@
 | `src/hotkey.rs` | Hotkey parsing; the background thread with the global hotkey and the tray icon |
 | `src/preview.rs` | Preview content (bounded image decoding) and inline editing (encoding, line endings, conflicts, save backups and their cleanup) |
 | `src/actions.rs` | Shell integration: open, reveal, properties and the external editor (resolved on `PATH` and launched on short-lived worker threads with COM initialised; the properties thread handles messages until its dialog closes) |
+| `src/theme.rs` | Theme presets, palette helpers and global egui style installation |
 | `src/util.rs` | FILETIME and size formatting, local-time helpers, verbatim file-system paths (`fs_path`) and detection of names Win32 would rewrite (`win32_alias`) |
 
 ## Index layout

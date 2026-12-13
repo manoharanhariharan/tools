@@ -187,6 +187,8 @@ Right-click a result, use the preview pane buttons, or the keyboard:
 | `Ctrl+Shift+C` | Copy the full path |
 | `Ctrl+F` / `Esc` | Focus the search box / clear it |
 | `Tab` | From the search box: move to the results. From the results: back to the search box, with the query selected |
+| `Ctrl+,` | Open Settings |
+| `?` / `Ctrl+/` | Show or hide the keyboard map |
 | `F1` | Search syntax and shortcuts |
 | `F2` | Toggle the preview pane (not while editing in it) |
 | `F5` | Re-index all drives |
@@ -203,8 +205,10 @@ them to the external editor, since those would act on a different item.
 
 ## Settings
 
-**File → Settings…**
+**File → Settings…** (or **Ctrl+,**)
 
+- **Appearance** — pick a theme. The palette covers the top bar, search box, results table,
+  preview pane, dialogs and status bar.
 - **External editor** — command line used by Ctrl+E; the file path is appended. The program must
   be an `.exe`, `.com`, `.bat` or `.cmd` on `PATH` or a full path (quote paths with spaces, e.g.
   `"C:\Program Files\Editor\editor.exe" -n`). It runs directly, not through a shell. It is never
@@ -222,4 +226,4 @@ them to the external editor, since those would act on a different item.
   close Settings; if what you typed is not a hotkey, closing Settings goes back to the one in
   effect. Turned off, closing the window exits H-DesktopSearch.
 
-Settings, the window size, sort order and search options are remembered between sessions.
+Settings, the window size, sort order, search options and theme are remembered between sessions.

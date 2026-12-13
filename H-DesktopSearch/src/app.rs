@@ -8,10 +8,13 @@ use crate::mft_helper::MftHelper;
 use crate::preview::{Content, Preview, PreviewLoader, SaveError};
 use crate::quick_bar::{self, QuickBar};
 use crate::search::{Hit, SearchOptions, Searcher, Sort, find_row};
+use crate::theme::{self, ThemeMode};
 use crate::util::{
     format_filetime, format_size, fs_path, group_digits, local_offset, volume_name, win32_alias,
 };
-use eframe::egui::{self, Align, Color32, Key, Layout, Modifiers, RichText};
+use eframe::egui::{
+    self, Align, Align2, Color32, FontId, Key, Layout, Modifiers, RichText, Stroke,
+};
 use egui_extras::{Column, TableBuilder};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -27,6 +30,7 @@ const KEY_SORT: &str = "sort";
 const KEY_QUICK_SEARCH: &str = "quick_search";
 const KEY_HOTKEY: &str = "quick_search_hotkey";
 const KEY_CLOSE_NOTICE_SHOWN: &str = "close_notice_shown";
+const KEY_THEME: &str = "theme";
 /// Upper end of the "re-index when older than" setting: one week.
 const MAX_AGE_LIMIT_MINUTES: u64 = 10_080;
 /// How long a status message stays in the status bar.
@@ -273,10 +277,12 @@ pub struct HDesktopSearchApp {
     ),
     excluded: BTreeSet<char>,
     max_age_minutes: u64,
+    theme: ThemeMode,
     show_settings: bool,
     /// Settings was shown on the last pass, so that closing it, however it happens, is noticed.
     settings_shown: bool,
     show_help: bool,
+    show_keymap: bool,
     focus_search: bool,
     status: Option<(String, Instant)>,
     /// Wakes the window when the status text expires.
@@ -308,6 +314,11 @@ impl HDesktopSearchApp {
             regex: flags.contains('r'),
         };
         let sort = get(KEY_SORT).map(|s| decode_sort(&s)).unwrap_or_default();
+        let theme_mode = get(KEY_THEME)
+            .and_then(|s| ThemeMode::from_key(&s))
+            .unwrap_or_default();
+        theme::set_mode(theme_mode);
+        theme::install(&cc.egui_ctx);
 
         let ctx = cc.egui_ctx.clone();
         let searcher = Searcher::new(move || ctx.request_repaint());
@@ -388,9 +399,11 @@ impl HDesktopSearchApp {
             editor_resolved: std::sync::mpsc::channel(),
             excluded,
             max_age_minutes,
+            theme: theme_mode,
             show_settings: false,
             settings_shown: false,
             show_help: false,
+            show_keymap: false,
             focus_search: true,
             status: None,
             egui_ctx: cc.egui_ctx.clone(),
@@ -1059,17 +1072,20 @@ impl HDesktopSearchApp {
                 None => {}
             }
         }
+        let focused = ctx.memory(|m| m.focused());
+        let search_focused = focused == Some(egui::Id::unique(SEARCH_BOX_ID));
         let editing_text = ctx.text_edit_focused()
-            && ctx.memory(|m| m.focused()).is_some_and(|id| {
+            && focused.is_some_and(|id| {
                 id != egui::Id::unique(SEARCH_BOX_ID) && id != egui::Id::unique(PREVIEW_TEXT_ID)
             });
         // Settings and Help take Enter and the arrows for their own buttons, not for the results.
-        let dialog_open = self.show_settings || self.show_help;
+        let dialog_open = self.show_settings || self.show_help || self.show_keymap;
         let mut nav: isize = 0;
         let mut jump: Option<bool> = None; // Some(true) = end, Some(false) = start
         let mut action = None;
         let (mut f1, mut f2, mut f5, mut find, mut save, mut esc) =
             (false, false, false, false, false, false);
+        let (mut keymap, mut settings_shortcut) = (false, false);
         let page = self.visible_rows.max(1) as isize;
 
         ctx.input_mut(|i| {
@@ -1078,6 +1094,12 @@ impl HDesktopSearchApp {
             f5 = i.consume_key(Modifiers::NONE, Key::F5);
             find = i.consume_key(Modifiers::COMMAND, Key::F);
             save = i.consume_key(Modifiers::COMMAND, Key::S);
+            keymap = i.consume_key(Modifiers::COMMAND, Key::Slash)
+                || (!search_focused
+                    && !editing_text
+                    && (i.consume_key(Modifiers::NONE, Key::Questionmark)
+                        || i.consume_key(Modifiers::SHIFT, Key::Questionmark)));
+            settings_shortcut = i.consume_key(Modifiers::COMMAND, Key::Comma);
             if editing_text {
                 return;
             }
@@ -1120,6 +1142,20 @@ impl HDesktopSearchApp {
 
         if f1 {
             self.show_help = !self.show_help;
+            if self.show_help {
+                self.show_keymap = false;
+            }
+        }
+        if keymap {
+            self.show_keymap = !self.show_keymap;
+            if self.show_keymap {
+                self.show_help = false;
+            }
+        }
+        if settings_shortcut {
+            self.show_settings = true;
+            self.show_help = false;
+            self.show_keymap = false;
         }
         // Hiding the pane mid-edit would take Save and Discard away with it.
         if f2 && !self.preview.as_ref().is_some_and(|p| p.editing) {
@@ -1136,7 +1172,9 @@ impl HDesktopSearchApp {
             self.save_edit(false, None, ctx);
         }
         if esc {
-            if self.show_help || self.show_settings {
+            if self.show_keymap {
+                self.show_keymap = false;
+            } else if self.show_help || self.show_settings {
                 self.show_help = false;
                 self.show_settings = false;
             } else if !self.query.is_empty() {
@@ -1172,65 +1210,136 @@ impl HDesktopSearchApp {
     // ── Panels ──
 
     fn menu_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("File", |ui| {
-                if ui
-                    .add(egui::Button::new("Re-index all drives").shortcut_text("F5"))
-                    .clicked()
-                {
-                    self.rescan();
-                    ui.close();
-                }
-                if cfg!(windows)
-                    && !self.indexer.fast_indexing()
-                    && ui
-                        .add_enabled(
-                            self.helper_start.is_none(),
-                            egui::Button::new("Fast NTFS indexing (asks for administrator rights)"),
-                        )
+        let mut picked_theme = None;
+        ui.horizontal(|ui| {
+            app_mark(ui);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.label(RichText::new("H-DesktopSearch").strong().size(15.0));
+                ui.label(
+                    RichText::new("Instant file search")
+                        .size(10.5)
+                        .color(theme::muted()),
+                );
+            });
+            ui.add_space(8.0);
+            egui::MenuBar::new().ui(ui, |ui| {
+                ui.menu_button("File", |ui| {
+                    if ui
+                        .add(egui::Button::new("Re-index all drives").shortcut_text("F5"))
                         .clicked()
-                {
-                    ui.close();
-                    self.start_fast_indexing(ctx);
-                }
-                if ui.button("Settings…").clicked() {
+                    {
+                        self.rescan();
+                        ui.close();
+                    }
+                    if cfg!(windows)
+                        && !self.indexer.fast_indexing()
+                        && ui
+                            .add_enabled(
+                                self.helper_start.is_none(),
+                                egui::Button::new(
+                                    "Fast NTFS indexing (asks for administrator rights)",
+                                ),
+                            )
+                            .clicked()
+                    {
+                        ui.close();
+                        self.start_fast_indexing(ctx);
+                    }
+                    if ui
+                        .add(egui::Button::new("Settings").shortcut_text("Ctrl+,"))
+                        .clicked()
+                    {
+                        self.show_settings = true;
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("Exit").clicked() {
+                        self.quit(ctx);
+                    }
+                });
+                ui.menu_button("Search", |ui| {
+                    let before = self.options;
+                    ui.checkbox(&mut self.options.match_case, "Match case");
+                    ui.checkbox(&mut self.options.match_path, "Match full path");
+                    ui.checkbox(&mut self.options.regex, "Regular expression");
+                    if self.options != before {
+                        self.submit_search();
+                    }
+                });
+                ui.menu_button("View", |ui| {
+                    let editing = self.preview.as_ref().is_some_and(|p| p.editing);
+                    let item = egui::Button::selectable(self.show_preview, "Preview pane")
+                        .shortcut_text("F2");
+                    if ui.add_enabled(!editing, item).clicked() {
+                        self.show_preview = !self.show_preview;
+                        self.load_preview();
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui
+                        .add(egui::Button::new("Keyboard map").shortcut_text("?"))
+                        .clicked()
+                    {
+                        self.show_keymap = true;
+                        ui.close();
+                    }
+                });
+                ui.menu_button("Help", |ui| {
+                    if ui
+                        .add(egui::Button::new("Search syntax & shortcuts").shortcut_text("F1"))
+                        .clicked()
+                    {
+                        self.show_help = true;
+                        ui.close();
+                    }
+                    if ui
+                        .add(egui::Button::new("Keyboard map").shortcut_text("?"))
+                        .clicked()
+                    {
+                        self.show_keymap = true;
+                        ui.close();
+                    }
+                });
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Settings").clicked() {
                     self.show_settings = true;
-                    ui.close();
+                    self.show_help = false;
+                    self.show_keymap = false;
                 }
-                ui.separator();
-                if ui.button("Exit").clicked() {
-                    self.quit(ctx);
-                }
-            });
-            ui.menu_button("Search", |ui| {
-                let before = self.options;
-                ui.checkbox(&mut self.options.match_case, "Match case");
-                ui.checkbox(&mut self.options.match_path, "Match full path");
-                ui.checkbox(&mut self.options.regex, "Regular expression");
-                if self.options != before {
-                    self.submit_search();
-                }
-            });
-            ui.menu_button("View", |ui| {
-                let editing = self.preview.as_ref().is_some_and(|p| p.editing);
-                let item =
-                    egui::Button::selectable(self.show_preview, "Preview pane").shortcut_text("F2");
-                if ui.add_enabled(!editing, item).clicked() {
-                    self.show_preview = !self.show_preview;
-                    self.load_preview();
-                    ui.close();
-                }
-            });
-            ui.menu_button("Help", |ui| {
                 if ui
-                    .add(egui::Button::new("Search syntax & shortcuts").shortcut_text("F1"))
+                    .button("Shortcuts")
+                    .on_hover_text("Show the keyboard map (?)")
                     .clicked()
                 {
-                    self.show_help = true;
-                    ui.close();
+                    self.show_keymap = true;
+                    self.show_help = false;
                 }
+                ui.menu_button("Theme", |ui| {
+                    for mode in ThemeMode::ALL {
+                        if ui
+                            .selectable_label(self.theme == mode, mode.label())
+                            .clicked()
+                        {
+                            picked_theme = Some(mode);
+                            ui.close();
+                        }
+                    }
+                });
             });
         });
+        if let Some(mode) = picked_theme {
+            self.choose_theme(ctx, mode);
+        }
+    }
+
+    fn choose_theme(&mut self, ctx: &egui::Context, mode: ThemeMode) {
+        self.theme = mode;
+        theme::set_mode(mode);
+        theme::apply_visuals(ctx);
+        ctx.request_repaint();
+        self.set_status(format!("Theme: {}", mode.label()));
     }
 
     fn search_bar(&mut self, ui: &mut egui::Ui) {
@@ -1320,18 +1429,75 @@ impl HDesktopSearchApp {
 
     fn results_table(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.hits.is_empty() {
-            ui.centered_and_justified(|ui| {
-                let msg = if self.index.volumes.is_empty() && self.indexer.is_busy() {
-                    "Indexing drives…"
-                } else if self.searching {
-                    "Searching…"
-                } else if self.index.volumes.is_empty() {
-                    "No drives indexed. Check File > Settings."
-                } else {
-                    "No results"
-                };
-                ui.weak(msg);
+            let (title, hint, action) = if self.index.volumes.is_empty() && self.indexer.is_busy() {
+                (
+                    "Indexing drives…",
+                    "Building the first index in the background.",
+                    None,
+                )
+            } else if self.searching {
+                ("Searching…", "Results update as you type.", None)
+            } else if self.index.volumes.is_empty() {
+                (
+                    "No drives indexed",
+                    "Choose at least one drive in Settings.",
+                    Some("Open settings"),
+                )
+            } else if !self.query.trim().is_empty() {
+                (
+                    "No matches",
+                    "Try a shorter term, or clear the search.",
+                    Some("Clear search"),
+                )
+            } else {
+                (
+                    "No results",
+                    "Start typing to search every indexed file and folder.",
+                    None,
+                )
+            };
+            let mut open_settings = false;
+            let mut clear_search = false;
+            ui.vertical_centered(|ui| {
+                ui.add_space((ui.available_height() * 0.26).max(36.0));
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(56.0, 56.0), egui::Sense::hover());
+                ui.painter()
+                    .circle_filled(rect.center(), 28.0, theme::accent_dim());
+                ui.painter().text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    "⌕",
+                    FontId::proportional(30.0),
+                    theme::accent(),
+                );
+                ui.add_space(10.0);
+                ui.label(RichText::new(title).heading().color(theme::text()));
+                ui.label(RichText::new(hint).color(theme::muted()));
+                if let Some(action) = action {
+                    ui.add_space(10.0);
+                    match action {
+                        "Open settings" => {
+                            if ui.button(action).clicked() {
+                                open_settings = true;
+                            }
+                        }
+                        _ => {
+                            if ui.button(action).clicked() {
+                                clear_search = true;
+                            }
+                        }
+                    }
+                }
             });
+            if open_settings {
+                self.show_settings = true;
+            }
+            if clear_search {
+                self.query.clear();
+                self.submit_search();
+                self.focus_search = true;
+            }
             return;
         }
 
@@ -1490,8 +1656,26 @@ impl HDesktopSearchApp {
 
     fn preview_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let Some(hit) = self.selected else {
-            ui.add_space(12.0);
-            ui.weak("Select a result to preview it here.");
+            ui.vertical_centered(|ui| {
+                ui.add_space((ui.available_height() * 0.30).max(24.0));
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(44.0, 44.0), egui::Sense::hover());
+                ui.painter()
+                    .circle_filled(rect.center(), 22.0, theme::accent_dim());
+                ui.painter().text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    "▤",
+                    FontId::proportional(22.0),
+                    theme::accent(),
+                );
+                ui.add_space(8.0);
+                ui.label(RichText::new("Nothing selected").heading());
+                ui.label(
+                    RichText::new("Pick a result to see a preview, or press F4 to edit.")
+                        .color(theme::muted()),
+                );
+            });
             return;
         };
         self.load_preview();
@@ -1774,12 +1958,30 @@ impl HDesktopSearchApp {
         let mut open = self.show_settings;
         let mut changed_drives: Vec<(char, bool)> = Vec::new();
         let mut clear_cache = false;
+        let mut picked_theme = None;
         let (mut quick_toggled, mut hotkey_lost_focus) = (false, false);
         egui::Window::new("Settings")
             .open(&mut open)
             .collapsible(false)
-            .resizable(false)
+            .resizable(true)
+            .default_width(520.0)
             .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("settings_scroll")
+                    .max_height(360.0)
+                    .show(ui, |ui| {
+                        ui.strong("Appearance");
+                ui.weak("Themes apply immediately and are remembered between sessions.");
+                egui::ScrollArea::vertical()
+                    .id_salt("theme_picker")
+                    .max_height(250.0)
+                    .show(ui, |ui| {
+                        if let Some(mode) = theme::picker(ui, self.theme) {
+                            picked_theme = Some(mode);
+                        }
+                    });
+                ui.add_space(10.0);
+
                 ui.strong("External editor");
                 ui.label("Command used by “External editor” and Ctrl+E. The file path is appended.");
                 ui.text_edit_singleline(&mut self.editor);
@@ -1830,8 +2032,12 @@ impl HDesktopSearchApp {
                         ui.colored_label(ui.visuals().error_fg_color, err);
                     }
                 }
+                    });
             });
         self.show_settings = open;
+        if let Some(mode) = picked_theme {
+            self.choose_theme(ctx, mode);
+        }
         // However Settings closed (its button, Esc), the field went with it without losing focus.
         let settings_closed = std::mem::replace(&mut self.settings_shown, open) && !open;
 
@@ -1931,6 +2137,8 @@ impl HDesktopSearchApp {
                         ("Tab", "switch between the search box and the results"),
                         ("F2", "toggle the preview pane"),
                         ("F5", "re-index all drives"),
+                        ("Ctrl+,", "open settings"),
+                        ("? / Ctrl+/", "keyboard map"),
                     ];
                     egui::Grid::new("keys")
                         .striped(true)
@@ -1973,6 +2181,124 @@ impl HDesktopSearchApp {
             });
         self.show_help = open;
     }
+
+    fn keymap_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_keymap;
+        egui::Window::new("Keyboard map")
+            .open(&mut open)
+            .default_width(680.0)
+            .default_height(500.0)
+            .resizable(true)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.strong("Keyboard map");
+                    ui.weak("Press ? or Ctrl+/ to toggle it; Esc closes it.");
+                });
+                ui.separator();
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    let groups: &[(&str, &[(&str, &str)])] = &[
+                        (
+                            "Search",
+                            &[
+                                ("Ctrl+F", "Focus the search box"),
+                                ("Esc", "Clear the query or close a dialog"),
+                                ("Tab", "Move between search and results"),
+                                ("Ctrl+,", "Open settings"),
+                            ],
+                        ),
+                        (
+                            "Results",
+                            &[
+                                ("Up Down", "Move the selection"),
+                                ("PgUp PgDn", "Move a page"),
+                                ("Ctrl+Home End", "First or last result"),
+                                ("Enter", "Open"),
+                                ("Ctrl+Enter", "Show in folder"),
+                                ("Alt+Enter", "Properties"),
+                                ("Ctrl+Shift+C", "Copy the full path"),
+                            ],
+                        ),
+                        (
+                            "Preview & edit",
+                            &[
+                                ("F2", "Toggle the preview pane"),
+                                ("F4", "Edit in the preview pane"),
+                                ("Ctrl+S", "Save the file being edited"),
+                                ("Ctrl+E", "Open in the external editor"),
+                            ],
+                        ),
+                        (
+                            "View & help",
+                            &[
+                                ("F5", "Re-index all drives"),
+                                ("F1", "Search syntax & shortcuts"),
+                                ("?", "Toggle this keyboard map"),
+                                ("Ctrl+/", "Toggle this keyboard map"),
+                            ],
+                        ),
+                        (
+                            "Quick search (Windows)",
+                            &[
+                                ("Alt+Space", "Open the quick search bar"),
+                                ("Up Down", "Move the selection"),
+                                ("Enter", "Open"),
+                                ("Ctrl+Enter", "Show in folder"),
+                                ("Shift+Enter", "Show all results in this window"),
+                                ("Esc", "Close the bar"),
+                            ],
+                        ),
+                    ];
+                    ui.columns(2, |columns| {
+                        for (index, (title, rows)) in groups.iter().enumerate() {
+                            let ui = &mut columns[index % 2];
+                            ui.label(RichText::new(*title).strong().color(theme::accent()));
+                            ui.add_space(2.0);
+                            egui::Grid::new(format!("keymap-{index}"))
+                                .num_columns(2)
+                                .spacing([14.0, 7.0])
+                                .show(ui, |ui| {
+                                    for (keys, action) in *rows {
+                                        shortcut_caps(ui, keys);
+                                        ui.label(*action);
+                                        ui.end_row();
+                                    }
+                                });
+                            ui.add_space(12.0);
+                        }
+                    });
+                });
+            });
+        self.show_keymap = open;
+    }
+}
+
+fn shortcut_caps(ui: &mut egui::Ui, keys: &str) {
+    ui.horizontal(|ui| {
+        let mut first = true;
+        for part in keys.split(['+', ' ']).filter(|part| !part.is_empty()) {
+            if !first {
+                ui.label(RichText::new("+").color(theme::faint()));
+            }
+            keycap(ui, part);
+            first = false;
+        }
+    });
+}
+
+fn keycap(ui: &mut egui::Ui, text: &str) {
+    egui::Frame::new()
+        .fill(theme::widget())
+        .stroke(Stroke::new(1.0_f32, theme::border_light()))
+        .corner_radius(5)
+        .inner_margin(egui::Margin::symmetric(6, 2))
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(text)
+                    .monospace()
+                    .size(11.0)
+                    .color(theme::text()),
+            );
+        });
 }
 
 fn show_content(ui: &mut egui::Ui, content: &mut Content) {
@@ -2037,6 +2363,18 @@ fn show_content(ui: &mut egui::Ui, content: &mut Content) {
     }
 }
 
+fn app_mark(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 8.0, theme::accent());
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        "H",
+        FontId::proportional(17.0),
+        theme::on_accent(),
+    );
+}
+
 fn drive_chip(ui: &mut egui::Ui, s: &crate::indexer::VolumeStatus) {
     use std::sync::atomic::Ordering;
     let letter = volume_name(s.drive.letter);
@@ -2092,11 +2430,7 @@ fn drive_chip(ui: &mut egui::Ui, s: &crate::indexer::VolumeStatus) {
                 tip.push_str(&format!("\nThe index could not be cached: {err}"));
             }
             let mark = if s.refreshing { "⟳" } else { "✔" };
-            (
-                format!("{letter} {mark}"),
-                Some(Color32::from_rgb(90, 170, 90)),
-                tip,
-            )
+            (format!("{letter} {mark}"), Some(theme::success()), tip)
         }
         Phase::Failed(err) => (
             format!("{letter} ✖"),
@@ -2174,20 +2508,44 @@ impl eframe::App for HDesktopSearchApp {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
 
-        egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui, &ctx));
-        egui::Panel::top("search").show(ui, |ui| self.search_bar(ui));
-        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui, &ctx));
+        egui::Panel::top("menu")
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::panel())
+                    .inner_margin(egui::Margin::symmetric(10, 6)),
+            )
+            .show(ui, |ui| self.menu_bar(ui, &ctx));
+        egui::Panel::top("search")
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::bg())
+                    .inner_margin(egui::Margin::symmetric(10, 2)),
+            )
+            .show(ui, |ui| self.search_bar(ui));
+        egui::Panel::bottom("status")
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::panel())
+                    .inner_margin(egui::Margin::symmetric(10, 3)),
+            )
+            .show(ui, |ui| self.status_bar(ui, &ctx));
         if self.show_preview {
             egui::Panel::right("preview")
                 .resizable(true)
                 .default_size(420.0)
                 .min_size(240.0)
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::bg())
+                        .inner_margin(egui::Margin::symmetric(12, 8)),
+                )
                 .show(ui, |ui| self.preview_panel(ui, &ctx));
         }
         egui::CentralPanel::default().show(ui, |ui| self.results_table(ui, &ctx));
 
         self.settings_window(&ctx);
         self.help_window(&ctx);
+        self.keymap_window(&ctx);
         self.unsaved_modal(&ctx);
         self.editor_confirm_modal(&ctx);
         self.close_notice_modal(&ctx);
@@ -2214,6 +2572,7 @@ impl eframe::App for HDesktopSearchApp {
         }
         storage.set_string(KEY_OPTIONS, flags);
         storage.set_string(KEY_SORT, encode_sort(self.sort));
+        storage.set_string(KEY_THEME, self.theme.key().into());
         storage.set_string(
             KEY_QUICK_SEARCH,
             if self.quick_search { "1" } else { "0" }.into(),

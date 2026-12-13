@@ -47,6 +47,10 @@ filters millions of entries on every keystroke.
 - **Quick search bar (Windows).** Press **Alt+Space** anywhere for a launcher-style search box that
   ranks programs and close matches first. H-DesktopSearch keeps running in the notification area
   when its window is closed.
+- **Ten themes.** Dark, Light, PRemoteM, Secret Key, Greystone, Asphalt, Wine, Forest, Soil and
+  High Contrast, with live swatches in Settings and a quick picker in the top bar.
+- **Keyboard map.** Press **?** or **Ctrl+/** anywhere to see every shortcut, including the
+  quick-search bar keys.
 
 ## Platforms
 

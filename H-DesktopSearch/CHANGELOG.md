@@ -27,8 +27,15 @@ All notable changes to this project are documented here. The format follows
   BOM and CRLF line endings, detects changes made on disk, and asks before discarding edits.
 - Open, Show in folder, Properties, Copy path and name, and External editor (`H_DESKTOP_SEARCH_EDITOR`,
   `VISUAL` or `EDITOR`, else Notepad) from the context menu, preview pane and keyboard shortcuts.
-- Settings for the editor command, which drives to index and cache age; window size, sort and
-  search options persist between sessions.
+- Ten theme presets (Dark, Light, PRemoteM, Secret Key, Greystone, Asphalt, Wine, Forest, Soil
+  and High Contrast) with swatches in Settings, a top-bar picker and persistence between sessions.
+- A top bar with the application mark, File/Search/View/Help menus, a theme picker, Settings and
+  a Shortcuts button; the results and preview panes get dedicated empty states.
+- A keyboard map window (`?` or `Ctrl+/`, also View > Keyboard map) that groups every shortcut,
+  including the Windows quick-search bar keys.
+- `Ctrl+,` opens Settings.
+- Settings for the editor command, which drives to index and cache age; window size, sort,
+  search options and theme persist between sessions.
 - User guide, architecture notes and an opt-in benchmark (`H_DESKTOP_SEARCH_BENCH_ROOT`).
 - CI on Windows (check, `clippy -D warnings`, tests) plus `cargo deny` and `cargo audit`. The
   dependency policy in `deny.toml` checks the Windows graph, keeps advisory checks on, allows
