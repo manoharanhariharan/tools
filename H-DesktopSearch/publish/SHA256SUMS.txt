@@ -3,3 +3,4 @@
 df4c9ab428c92286702e3e69dce91bd9e64c5d472b1d3c58565abdbafcd3a758  h-desktop-search-v2026.12.13.4.exe
 266aebe48c6332c3cf4891365c50ed271cc98ecc36e9adeb07b58c8b765c2ed6  h-desktop-search-v2026.12.14.1.exe
 266aebe48c6332c3cf4891365c50ed271cc98ecc36e9adeb07b58c8b765c2ed6  h-desktop-search-v2026.12.14.2.exe
+cf469b4ab09dafd5bf7f5341f92dabdd94de5e3b03fb7a3fe6d6dc6513d417b5  h-desktop-search-v2026.12.14.3.exe
