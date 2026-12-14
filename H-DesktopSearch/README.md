@@ -25,6 +25,11 @@ filters millions of entries on every keystroke.
 ## Features
 
 - **All drives, one search box.** Results sort by name, path, size or date.
+- **Ribbon UI.** Home, Operations, View and Options tabs group the commands like a modern file
+  manager, with filters, content search and saved searches on the Home tab.
+- **Content search.** A second box searches inside the files of the current results and lists every
+  matching line in a right-hand pane, with the matched text highlighted. Reads UTF-8 and UTF-16,
+  skips binaries and cloud placeholders, and stays bounded and cancellable.
 - **Fast NTFS indexing (Windows).** Turn on **Fast NTFS indexing** and a small elevated helper
   reads each drive's master file table directly, indexing a drive in seconds. The main window never
   needs administrator rights; without the helper, H-DesktopSearch uses a parallel folder scan.
@@ -43,12 +48,16 @@ filters millions of entries on every keystroke.
 
 - **Preview and edit.** Text files open in an inline editor (Ctrl+S saves, keeping the encoding and
   line endings); images, hex dumps and folder listings preview too.
-- **Shell actions.** Open, show in folder, Properties, copy path, open in an external editor.
+- **Shell actions.** Open, show in folder, Properties, copy path or name, open in an external editor.
+- **Multi-selection and maintenance.** Ctrl/Shift-click, select all/none/invert, delete with one
+  confirmation, bulk rename with a checked preview, CSV export and a printable result list.
+- **A result table you can shape.** Add File Extension, Attributes and Type columns, choose automatic
+  units, date formats and window font size, and keep the filters and columns between sessions.
 - **Quick search bar (Windows).** Press **Alt+Space** anywhere for a launcher-style search box that
   ranks programs and close matches first. H-DesktopSearch keeps running in the notification area
   when its window is closed.
 - **Ten themes.** Dark, Light, PRemoteM, Secret Key, Greystone, Asphalt, Wine, Forest, Soil and
-  High Contrast, with live swatches in Settings and a quick picker in the top bar.
+  High Contrast, with live swatches in Settings and a quick picker in the ribbon's tab strip.
 - **Keyboard map.** Press **?** or **Ctrl+/** anywhere to see every shortcut, including the
   quick-search bar keys.
 - **Folder exclusions.** Exclude any folder (and everything under it) from the index — from
@@ -64,7 +73,10 @@ filters millions of entries on every keystroke.
 | Fast NTFS indexing | &#x2713; | | |
 | Quick search bar | &#x2713; | | |
 | Properties dialog | &#x2713; | | |
+| Start as administrator | &#x2713; | | |
 | Search, preview, editing | &#x2713; | &#x2713; | &#x2713; |
+| Content search | &#x2713; | &#x2713; | &#x2713; |
+| Delete, bulk rename, export, print | &#x2713; | &#x2713; | &#x2713; |
 
 ## Performance
 

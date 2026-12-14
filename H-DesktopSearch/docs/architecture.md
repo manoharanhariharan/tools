@@ -2,8 +2,13 @@
 
 | File | Responsibility |
 | --- | --- |
-| `src/main.rs` | Window setup (`eframe`) and app icon; dispatches `--mft-helper` to the helper |
-| `src/app.rs` | The UI: search box, results table, preview/editor, status bar, settings, keys |
+| `src/main.rs` | Window setup (`eframe`) and app icon; dispatches `--mft-helper` to the helper and skips the single-instance hand-off for `--new-instance` / `--elevated-restart` |
+| `src/app.rs` | The UI: ribbon, search boxes, filters, results table, preview/content panes, dialogs, status bar, settings, keys |
+| `src/ribbon.rs` | Ribbon tabs and the large grouped buttons (including the dimmed PRO ones) |
+| `src/dialogs.rs` | File-type picker, path/name prompts, delete and bulk-rename dialogs, content-search limits, saved-search encoding |
+| `src/content.rs` | Bounded, cancellable content search on a worker pool (UTF-8/UTF-16, binary and placeholder skipping, snippets with match offsets) |
+| `src/export.rs` | CSV and printable HTML of the result list |
+| `src/rename.rs` | Bulk-rename planning (name-only find/replace, collision and target checks) and execution |
 | `src/index.rs` | `VolumeIndex` data model, builder, sort orders, folder sizes, disk cache |
 | `src/mft.rs` | NTFS master file table reader (administrator) |
 | `src/mft_helper.rs` | The elevated helper process that runs `mft.rs` for the unelevated window, and its pipe protocol |
@@ -191,9 +196,40 @@ error for that generation; the thread keeps serving later requests. If the threa
 
 ## UI
 
-`egui`/`eframe` (OpenGL backend). The results table (`egui_extras::TableBuilder`) only lays out
-visible rows, so millions of results scroll smoothly. Selection is remembered by path and restored
-when new results or a new index arrive. Release builds use the Windows GUI subsystem (no console).
+`egui`/`eframe` (OpenGL backend). A tabbed ribbon (Home, Operations, View, Options) holds the
+commands in named groups; `ribbon.rs` paints the buttons and PRO badges and `app.rs` supplies the
+actions. The results table (`egui_extras::TableBuilder`) only lays out visible rows, so millions of
+results scroll smoothly; its columns are a bit set (Name, Folder Path, Size, Last Modified,
+Extension, Attributes, Type) and its rows support `Ctrl`/`Shift` multi-selection. Selection is
+remembered by path and restored when new results or a new index arrive; a multi-selection collapses
+back to the focused row when the results change. The right pane is tabbed: the existing preview and
+a content-search pane that lists matching files and lines with the matched text highlighted.
+Release builds use the Windows GUI subsystem (no console).
+
+Delete, bulk rename, export and print run on worker threads, because folders and large result lists
+take time; they report one `Maintenance` message to the UI, which re-indexes after a deletion or
+rename. `Start as administrator` relaunches the executable with the `runas` verb and the elevated
+copy skips both the single-instance check and the hotkey/tray registration, so the two processes do
+not fight over the hotkey.
+
+## Content search
+
+`content.rs` searches the *files* of the current results, since the index holds names and metadata
+only. `ContentSearcher` starts a fixed pool (one worker per CPU, at most eight) around a shared
+`Job`: the paths in result order, a compiled `Regex` (the query is escaped unless regex mode is on,
+so both literal and regular-expression searches share one code path) and the bounds. Workers pop
+the next index atomically, read the file with `take(max_file_bytes)`, and stop between files when a
+newer job replaces theirs, so typing never leaves readers behind.
+
+Each file is read at most once and only when its index size fits the limit; files with a NUL byte
+in their first 8 KB are treated as binary and skipped, cloud placeholders are not downloaded, and
+UTF-16 with a BOM is decoded as well as UTF-8. Matches are capped per file (5 by default) and each
+one becomes a snippet: the containing line, trimmed, shortened around the match with `…`, with
+1-based line number and character offsets into the snippet so the UI can highlight exactly the
+matched text without recomputing anything. One search reads at most 25,000 files. Progress
+(scanned/total), matched files and matched lines are atomics the UI reads while the search runs;
+results arrive over an unbounded channel and are only accepted for the newest generation. Dropping
+the searcher stops the pool and joins it.
 
 ## Quick search and running in the background
 

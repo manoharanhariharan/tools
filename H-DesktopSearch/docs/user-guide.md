@@ -1,9 +1,11 @@
 # User guide
 
 H-DesktopSearch indexes every file and folder on your fixed drives and finds them as you type,
-like [Everything](https://www.voidtools.com/). Start `H-DesktopSearch.exe`; there are no command-line options (H-DesktopSearch starts its own NTFS
-helper with an internal one). When it is already running in the notification area, starting the
-same `H-DesktopSearch.exe` again shows its window; a copy elsewhere on disk starts on its own.
+like [Everything](https://www.voidtools.com/). Start `H-DesktopSearch.exe`; there are no
+user-facing command-line options (H-DesktopSearch passes internal ones to its NTFS helper and to a
+second copy started from **File → New instance**). When it is already running in the notification
+area, starting the same `H-DesktopSearch.exe` again shows its window; a copy elsewhere on disk
+starts on its own.
 
 ## On Linux
 
@@ -33,21 +35,62 @@ indexing, the quick search bar, the notification area icon and Properties are no
 
 ## Window
 
+The top of the window is a ribbon with four tabs — **Home**, **Operations**, **View** and
+**Options** — plus a small **File** menu. Each tab holds named groups of large buttons; anything
+this build does not do is shown dimmed with a **PRO** badge and a tooltip saying why.
+
+- **Home** — include files, include folders, file-type filters, content search, rescan, date and
+  size filters, the result-list switches, saved searches, and Settings.
+- **Operations** — open, open the file location, properties, copy path/name, delete, bulk rename,
+  select all/none/invert, and CSV export or a printable list.
+- **View** — automatic size units, the date format, the window font size, the visible columns,
+  showing the preview or content pane, and sorting.
+- **Options** — language note, Settings, file types, content-search limits, and **Start as
+  administrator** (Windows; restarts H-DesktopSearch elevated, one UAC prompt).
+
+Below the ribbon:
+
 - **Search box** — results update on every keystroke. The toggles on the right are
   **Aa** (match case), **\\** (match the full path instead of the name) and **.\*** (treat the whole
-  query as a regular expression). The same options are in the **Search** menu.
-- **Results** — Name, Path (containing folder), Size and Date Modified. Click a column header to
-  sort; click it again to reverse. Folder sizes are the total size of everything inside them.
-  Hidden and system items are shown dimmed.
-- **Preview pane** (F2) — shows the selected item: text files with an editor, images, a hex dump
-  for binary files, or a folder's contents. Drag its left edge to resize it.
-- **Status bar** — number of results, search time, and one indicator per drive:
+  query as a regular expression). They apply to content search too.
+- **Search for file content** — reads the files of the current results and lists the matching
+  lines. See [Content search](#content-search).
+- **Filters** — chips for the file kinds and extensions the results keep. Click a chip's **×** to
+  remove it, or **＋ type** to add one. Files and folders are both included by default; removing the
+  last kind keeps the other one on.
+- **Search in** — the search always covers every indexed drive and folder; **Add search path**
+  indexes another folder (the same list as Settings' additional folders).
+- **Results** — Name, Folder Path, Size and Last Modified by default; **View → Visible columns**
+  adds File Extension, Attributes and Type. Click a sortable header to sort; click again to reverse.
+  Folder sizes are the total size of everything inside them. Hidden and system items are shown
+  dimmed. `Ctrl+click` adds or removes a row, `Shift+click` selects a range, and `Ctrl+A` selects
+  everything.
+- **Right pane** (F2) — two tabs. **Preview** shows the selected item: text files with an editor,
+  images, a hex dump for binary files, or a folder's contents. **Content** lists the matching files
+  and lines from the content search. Drag its left edge to resize it.
+- **Status bar** — number of results and their total size, search time, and one indicator per drive:
   `…` waiting, `45%` reading the MFT, `1,234,567` entries found by a folder scan so far,
   `✔` ready, `⟳` refreshing in the background, `✖` failed (hover for details). The hover text
   also says how many items a folder scan could not read, how many linked folders (junctions,
   symbolic links, drives mounted into a folder) it listed without entering, and whether the
   index could not be cached. The contents of a drive mounted into a folder are only indexed when
   it also has a drive letter.
+
+## Content search
+
+Type in **Search for file content** to read the files of the current results, not just their names.
+It runs in the background and the **Content** tab shows each matching file with the matching lines,
+the matched text highlighted, and a progress line while files are read.
+
+- Searches are literal text by default; turn on **.\*** in the name box to use a regular
+  expression, and **Aa** for case-sensitive matching.
+- The files read are the current results: narrow the name search first to search fewer files.
+- Files larger than the size limit, binary files, cloud placeholders and unreadable files are
+  skipped. UTF-8, UTF-16 (with a BOM) and UTF-8 with a BOM are read.
+- Limits: up to 25,000 files per search and 5 matching lines per file (change both in
+  **Options → Configure content search**), reading files up to 4 MB by default.
+- Click a matching file in the Content tab to select it in the results; the **Preview** tab then
+  shows it. Press `Esc` in the content box to clear the content search.
 
 ## Quick search bar
 
@@ -89,9 +132,9 @@ Settings says so.
 
 On start, each drive's index is loaded from the cache in `%LOCALAPPDATA%\H-DesktopSearch\index`,
 so the window is searchable in about a second. A drive is then re-indexed in the background when
-its cache is older than the configured age (default 60 minutes); **File → Re-index everything**
-(F5) forces it. Results stay searchable while re-indexing runs. Additional folders are not cached:
-they are walked again on each start.
+its cache is older than the configured age (default 60 minutes); **File → Refresh** or
+**Home → Rescan** (F5) forces it. Results stay searchable while re-indexing runs. Additional
+folders are not cached: they are walked again on each start.
 
 | Mode | When | Speed |
 | --- | --- | --- |
@@ -174,18 +217,23 @@ first frame.
 
 ## Actions
 
-Right-click a result, use the preview pane buttons, or the keyboard:
+Right-click a result, use the preview pane buttons, or the keyboard. Actions that change files
+(delete, bulk rename) act on the whole selection after one confirmation; the preview always shows
+the focused row.
 
 | Key | Action |
 | --- | --- |
 | `↑` `↓` `PgUp` `PgDn`, `Ctrl+Home` `Ctrl+End` | Move the selection |
+| `Ctrl+A` | Select every result |
+| `Ctrl+click` / `Shift+click` | Add one row / select a range |
 | `Enter` / double-click | Open with the default application |
 | `Ctrl+Enter` | Show in folder |
 | `Alt+Enter` | Properties |
 | `F4` | Edit in the preview pane |
 | `Ctrl+S` | Save the file being edited |
 | `Ctrl+E` | Open in the external editor |
-| `Ctrl+Shift+C` | Copy the full path |
+| `Ctrl+Shift+C` | Copy the full path (one per line for a selection) |
+| `Del` | Delete the selected items (asks first) |
 | `Ctrl+F` / `Esc` | Focus the search box / clear it |
 | `Tab` | From the search box: move to the results. From the results: back to the search box, with the query selected |
 | `Ctrl+,` | Open Settings |
@@ -194,21 +242,65 @@ Right-click a result, use the preview pane buttons, or the keyboard:
 | `F2` | Toggle the preview pane (not while editing in it) |
 | `F5` | Re-index everything |
 
-The selection keys, the `Enter` keys, `F4`, `Ctrl+E`, `Ctrl+Shift+C` and `Esc` act on the results
-while the search box or the preview text has focus. In the inline editor and the fields of
-**Settings** they act on the text instead (`Esc` leaves the field). `Tab` keeps its usual meaning
-there and in the preview text, moving to the next control.
+### Delete and bulk rename
+
+**Delete** (Operations → Delete, the context menu or `Del`) asks once, naming the first items and
+their count, then deletes files and folders (folders with everything inside them) on a worker
+thread and re-indexes. It cannot be undone. Copy path, Delete and Bulk rename accept at most
+200,000 selected rows; larger selections are refused so a stray `Ctrl+A` cannot start hours of
+deletion.
+
+**Bulk rename** (Operations → Bulk rename) replaces text in the *file names* of the selected files;
+folder parts are never touched. Type the text to find and its replacement (with **Match case**
+optional) and the dialog previews every new name. The whole plan is checked first: empty names,
+names containing a path separator, two files that would get the same name, and an existing target
+all stop the rename before anything changes. Folders can be renamed the same way.
+
+### Export and print
+
+**Operations → Export** writes the current results as CSV (Name, Folder Path, Size, Last Modified)
+to a path you choose; **Print list** writes a printable HTML page of the results and opens it in
+your browser, where you can print it or save it as PDF. Both run in the background from a snapshot
+of the results and stop at 200,000 rows, saying so when the list was longer.
+
+The selection keys, the `Enter` keys, `F4`, `Ctrl+E`, `Ctrl+Shift+C`, `Del` and `Esc` act on the
+results while the search box, the content box or the preview text has focus. In the inline editor
+and the fields of **Settings** they act on the text instead (`Esc` leaves the field). `Tab` keeps
+its usual meaning there and in the preview text, moving to the next control. `Esc` first closes any
+open dialog, then clears the content search, then the name search.
 
 Windows rewrites some names when a program opens them: a trailing dot or space is dropped, and
 `CON`, `NUL`, `CONIN$`, `COM1`, `COM¹` and similar are devices. H-DesktopSearch previews and edits such
 items themselves. It refuses to open them, show them in Explorer, show their properties or pass
 them to the external editor, since those would act on a different item.
 
+## Saved searches
+
+**Home → Save search** remembers the current query under a name (saved searches are marked PRO in
+the reference ribbon but work here). **Home → My searches** loads one, or forgets them all. They
+are kept between sessions.
+
+## View and Options
+
+- **Automatic unit** — sizes as KB/MB/GB, or exact bytes when off.
+- **Date format** — date and time, date only, or relative ("3 d ago").
+- **Font size** — scales the whole window (90–150%).
+- **Visible columns** — Name, Folder Path, Size, Last Modified, File Extension, Attributes and Type.
+  At least Name always stays on.
+- **Show or hide** — the Preview and Content panes, F2, and the keyboard map.
+- **Options → File types** — keep only the extensions you tick (documents, images, audio, video,
+  archives, code) or type your own; the chosen types appear as chips under the search boxes.
+- **Options → Configure content search** — the file size limit (1–64 MB) and matching lines per
+  file (1–50).
+- **Options → Start as administrator** — restarts H-DesktopSearch elevated so NTFS indexing needs
+  no helper (`File → New instance` opens a second copy that leaves the hotkey and tray icon to the
+  first).
+
 ## Settings
 
 **File → Settings…** (or **Ctrl+,**)
 
-- **Appearance** — pick a theme. The palette covers the top bar, search box, results table,
+- **Appearance** — pick a theme. The palette covers the ribbon, search boxes, results table,
   preview pane, dialogs and status bar.
 - **Additional folders** - one folder per line. These roots are indexed on their own, which is how
   to index a removable or network folder, or a folder on a drive you excluded. Press **Add folders
@@ -237,4 +329,5 @@ them to the external editor, since those would act on a different item.
   close Settings; if what you typed is not a hotkey, closing Settings goes back to the one in
   effect. Turned off, closing the window exits H-DesktopSearch.
 
-Settings, the window size, sort order, search options and theme are remembered between sessions.
+Settings, the window size, sort order, search options, filters, columns, date format, saved
+searches, content-search limits and theme are remembered between sessions.

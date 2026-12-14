@@ -1,16 +1,24 @@
 //! The desktop UI.
 
 use crate::actions;
+use crate::content::{ContentFile, ContentOptions, ContentSearcher, FILE_LIMIT};
+use crate::dialogs::{
+    self, ContentSettingsDialog, DeleteDialog, FileTypesDialog, Outcome, RenameDialog, TextDialog,
+};
+use crate::export;
 use crate::hotkey::{self, Background, BarSignals, DEFAULT_HOTKEY, Hotkey};
 use crate::index::{ATTR_HIDDEN, ATTR_SYSTEM, Index, SortKey, Source, data_dir};
 use crate::indexer::{Drive, IndexEvent, Indexer, Phase, fixed_drives};
 use crate::mft_helper::MftHelper;
 use crate::preview::{Content, Preview, PreviewLoader, SaveError};
 use crate::quick_bar::{self, QuickBar};
+use crate::rename::{self, RenamePlan};
+use crate::ribbon::{self, Tab};
 use crate::search::{Hit, SearchOptions, Searcher, Sort, find_row};
 use crate::theme::{self, ThemeMode};
 use crate::util::{
-    format_filetime, format_size, fs_path, group_digits, local_offset, volume_name, win32_alias,
+    TICKS_PER_SEC, format_filetime, format_size, fs_path, group_digits, local_offset, now_filetime,
+    volume_name, win32_alias,
 };
 use eframe::egui::{
     self, Align, Align2, Color32, FontId, Key, Layout, Modifiers, RichText, Stroke,
@@ -33,13 +41,33 @@ const KEY_CLOSE_NOTICE_SHOWN: &str = "close_notice_shown";
 const KEY_THEME: &str = "theme";
 const KEY_EXCLUDED_FOLDERS: &str = "excluded_folders";
 const KEY_EXTRA_FOLDERS: &str = "extra_folders";
+const KEY_CONTENT_MAX_MB: &str = "content_max_mb";
+const KEY_CONTENT_MATCHES: &str = "content_matches";
+const KEY_COLUMNS: &str = "columns";
+const KEY_TYPES: &str = "file_types";
+const KEY_KINDS: &str = "included_kinds";
+const KEY_RIBBON_TAB: &str = "ribbon_tab";
+const KEY_RIGHT_TAB: &str = "right_tab";
+const KEY_AUTO_UNIT: &str = "automatic_unit";
+const KEY_TIME_FORMAT: &str = "time_format";
+const KEY_SAVED_SEARCHES: &str = "saved_searches";
+/// How long the content box waits after the last keystroke before reading files.
+const CONTENT_DEBOUNCE: Duration = Duration::from_millis(300);
+/// The most rows Copy path, Delete and Bulk rename accept at once; beyond this the selection is
+/// almost certainly accidental, and building one path per row would cost more memory than the app
+/// should spend on a click.
+const ACTION_LIMIT: usize = 200_000;
 /// Upper end of the "re-index when older than" setting: one week.
 const MAX_AGE_LIMIT_MINUTES: u64 = 10_080;
 /// How long a status message stays in the status bar.
 const STATUS_DURATION: Duration = Duration::from_secs(6);
+/// Width below which the header's right-hand buttons use short labels: the theme picker, the
+/// keyboard map and Settings must always fit inside a narrow window.
+const COMPACT_HEADER_WIDTH: f32 = 860.0;
 /// The text fields the result keys (arrows, Enter, F4 …) keep working in: the search box and the
 /// read-only preview text. Any other focused text field gets those keys itself.
 const SEARCH_BOX_ID: &str = "search_box";
+const CONTENT_BOX_ID: &str = "content_box";
 const PREVIEW_TEXT_ID: &str = "preview_text";
 
 enum Pending {
@@ -78,6 +106,12 @@ enum CloseStep {
 
 /// The notice only makes sense on a window the user can see and has just closed; anything else
 /// (an outside close of a hidden window) must not use it up unseen.
+/// Whether this process was started as an extra instance (`--new-instance`, or the elevated
+/// restart) and must not take over the first instance's hotkey and tray icon.
+fn standalone() -> bool {
+    std::env::args_os().any(|arg| arg == "--new-instance" || arg == "--elevated-restart")
+}
+
 fn close_step(
     has_background: bool,
     quitting: bool,
@@ -204,6 +238,12 @@ fn join_paths(paths: &[PathBuf]) -> String {
         .join("\n")
 }
 
+/// Whether the header is too narrow for the full button labels; it then shortens the keyboard
+/// map button so the right-hand controls never reach past the window edge.
+fn header_compact(available: f32) -> bool {
+    available < COMPACT_HEADER_WIDTH
+}
+
 /// Trims and de-duplicates a folder list, normalizing separators on Windows so the same folder
 /// written with `/` or `\` is kept once, and dropping trailing separators so paths join cleanly.
 fn normalize_folder_list(paths: Vec<PathBuf>) -> Vec<PathBuf> {
@@ -276,7 +316,293 @@ enum RowAction {
     EditExternal,
     CopyPath,
     CopyName,
+    Delete,
+    Rename,
     ExcludeFolder,
+}
+
+/// A column the result table can show.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ColumnKind {
+    Name,
+    Folder,
+    Size,
+    Modified,
+    Extension,
+    Attributes,
+    Kind,
+}
+
+impl ColumnKind {
+    const ALL: [ColumnKind; 7] = [
+        ColumnKind::Name,
+        ColumnKind::Folder,
+        ColumnKind::Size,
+        ColumnKind::Modified,
+        ColumnKind::Extension,
+        ColumnKind::Attributes,
+        ColumnKind::Kind,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            ColumnKind::Name => "Name",
+            ColumnKind::Folder => "Folder Path",
+            ColumnKind::Size => "Size",
+            ColumnKind::Modified => "Last Modified",
+            ColumnKind::Extension => "File Extension",
+            ColumnKind::Attributes => "Attributes",
+            ColumnKind::Kind => "Type",
+        }
+    }
+
+    /// The key this column sorts by, if the index keeps one.
+    fn sort_key(self) -> Option<SortKey> {
+        match self {
+            ColumnKind::Name => Some(SortKey::Name),
+            ColumnKind::Folder => Some(SortKey::Path),
+            ColumnKind::Size => Some(SortKey::Size),
+            ColumnKind::Modified => Some(SortKey::Modified),
+            _ => None,
+        }
+    }
+
+    fn bit(self) -> u8 {
+        match self {
+            ColumnKind::Name => 1 << 0,
+            ColumnKind::Folder => 1 << 1,
+            ColumnKind::Size => 1 << 2,
+            ColumnKind::Modified => 1 << 3,
+            ColumnKind::Extension => 1 << 4,
+            ColumnKind::Attributes => 1 << 5,
+            ColumnKind::Kind => 1 << 6,
+        }
+    }
+
+    fn width(self) -> (f32, f32) {
+        match self {
+            ColumnKind::Name => (260.0, 90.0),
+            ColumnKind::Folder => (360.0, 90.0),
+            ColumnKind::Size => (95.0, 60.0),
+            ColumnKind::Modified => (140.0, 80.0),
+            ColumnKind::Extension => (90.0, 60.0),
+            ColumnKind::Attributes => (110.0, 60.0),
+            ColumnKind::Kind => (120.0, 60.0),
+        }
+    }
+}
+
+/// The visible columns as a bit set, remembered between sessions.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Columns(u8);
+
+impl Default for Columns {
+    fn default() -> Self {
+        Columns(
+            ColumnKind::Name.bit()
+                | ColumnKind::Folder.bit()
+                | ColumnKind::Size.bit()
+                | ColumnKind::Modified.bit(),
+        )
+    }
+}
+
+impl Columns {
+    fn shows(self, kind: ColumnKind) -> bool {
+        self.0 & kind.bit() != 0
+    }
+
+    fn set(&mut self, kind: ColumnKind, on: bool) {
+        if on {
+            self.0 |= kind.bit();
+        } else {
+            self.0 &= !kind.bit();
+        }
+    }
+
+    /// The visible columns in their fixed order; never empty, so the table always has a column.
+    fn visible(self) -> Vec<ColumnKind> {
+        let list: Vec<ColumnKind> = ColumnKind::ALL
+            .into_iter()
+            .filter(|kind| self.shows(*kind))
+            .collect();
+        if list.is_empty() {
+            vec![ColumnKind::Name]
+        } else {
+            list
+        }
+    }
+
+    fn encode(self) -> String {
+        ColumnKind::ALL
+            .into_iter()
+            .filter(|kind| self.shows(*kind))
+            .map(|kind| match kind {
+                ColumnKind::Name => 'n',
+                ColumnKind::Folder => 'p',
+                ColumnKind::Size => 's',
+                ColumnKind::Modified => 'm',
+                ColumnKind::Extension => 'e',
+                ColumnKind::Attributes => 'a',
+                ColumnKind::Kind => 't',
+            })
+            .collect()
+    }
+
+    fn decode(text: &str) -> Self {
+        let mut columns = Columns(0);
+        for c in text.chars() {
+            for kind in ColumnKind::ALL {
+                let key = match kind {
+                    ColumnKind::Name => 'n',
+                    ColumnKind::Folder => 'p',
+                    ColumnKind::Size => 's',
+                    ColumnKind::Modified => 'm',
+                    ColumnKind::Extension => 'e',
+                    ColumnKind::Attributes => 'a',
+                    ColumnKind::Kind => 't',
+                };
+                if c == key {
+                    columns.set(kind, true);
+                }
+            }
+        }
+        if columns.0 == 0 {
+            return Columns::default();
+        }
+        columns
+    }
+}
+
+/// How dates are written in the results.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum TimeFormat {
+    #[default]
+    DateTime,
+    DateOnly,
+    Relative,
+}
+
+impl TimeFormat {
+    const ALL: [TimeFormat; 3] = [
+        TimeFormat::DateTime,
+        TimeFormat::DateOnly,
+        TimeFormat::Relative,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            TimeFormat::DateTime => "Date and time",
+            TimeFormat::DateOnly => "Date only",
+            TimeFormat::Relative => "Relative",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            TimeFormat::DateTime => "datetime",
+            TimeFormat::DateOnly => "date",
+            TimeFormat::Relative => "relative",
+        }
+    }
+
+    fn from_key(key: &str) -> TimeFormat {
+        TimeFormat::ALL
+            .into_iter()
+            .find(|format| format.key() == key)
+            .unwrap_or_default()
+    }
+}
+
+/// Which tab the right pane shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum RightTab {
+    #[default]
+    Preview,
+    Content,
+}
+
+impl RightTab {
+    fn key(self) -> &'static str {
+        match self {
+            RightTab::Preview => "preview",
+            RightTab::Content => "content",
+        }
+    }
+
+    fn from_key(key: &str) -> RightTab {
+        if key == "content" {
+            RightTab::Content
+        } else {
+            RightTab::Preview
+        }
+    }
+}
+
+/// Work that finished on a worker thread and has a message for the status bar.
+enum Maintenance {
+    Deleted(usize),
+    Renamed(usize),
+    Exported {
+        path: PathBuf,
+        rows: usize,
+        truncated: bool,
+    },
+    Failed(String),
+}
+
+/// State of the content search shown in the right pane.
+struct ContentState {
+    searcher: ContentSearcher,
+    /// The text the shown files were found with.
+    query: String,
+    files: Vec<ContentFile>,
+    scanned: usize,
+    total: usize,
+    matched_files: usize,
+    matched_lines: usize,
+    running: bool,
+    error: Option<String>,
+    elapsed: Option<Duration>,
+    started: Option<Instant>,
+}
+
+impl ContentState {
+    fn new(ctx: &egui::Context) -> Self {
+        let repaint = ctx.clone();
+        Self {
+            searcher: ContentSearcher::new(move || repaint.request_repaint()),
+            query: String::new(),
+            files: Vec::new(),
+            scanned: 0,
+            total: 0,
+            matched_files: 0,
+            matched_lines: 0,
+            running: false,
+            error: None,
+            elapsed: None,
+            started: None,
+        }
+    }
+
+    /// Drops the shown results; the running search stops too.
+    fn clear(&mut self) {
+        self.searcher.cancel();
+        self.query.clear();
+        self.files.clear();
+        self.scanned = 0;
+        self.total = 0;
+        self.matched_files = 0;
+        self.matched_lines = 0;
+        self.running = false;
+        self.error = None;
+        self.elapsed = None;
+        self.started = None;
+    }
+
+    fn files_truncated(&self) -> bool {
+        self.total >= FILE_LIMIT
+    }
 }
 
 pub struct HDesktopSearchApp {
@@ -305,8 +631,47 @@ pub struct HDesktopSearchApp {
     selected: Option<Hit>,
     selected_row: Option<usize>,
     selected_path: Option<(String, String)>,
+    /// One flag per result row; a `Vec<bool>` keeps a million-row selection small.
+    selection: Vec<bool>,
+    selected_count: usize,
+    anchor: Option<usize>,
     scroll_to_selected: bool,
     visible_rows: usize,
+    /// Size of the shown results, when it is cheap enough to add up.
+    shown_bytes: Option<u64>,
+
+    /// The ribbon tab and the columns the result table shows.
+    tab: Tab,
+    columns: Columns,
+    auto_unit: bool,
+    time_format: TimeFormat,
+    right_tab: RightTab,
+    /// Which kinds and extensions the filters keep.
+    include_files: bool,
+    include_folders: bool,
+    type_filters: Vec<String>,
+    saved_searches: Vec<(String, String)>,
+
+    /// Content search over the files in the current results.
+    content_query: String,
+    content: ContentState,
+    content_due: Option<Instant>,
+    content_options: ContentOptions,
+    focus_content: bool,
+
+    /// Dialogs opened from the ribbon; `None` when closed.
+    file_types: Option<FileTypesDialog>,
+    export_dialog: Option<TextDialog>,
+    add_folder: Option<TextDialog>,
+    delete_dialog: Option<DeleteDialog>,
+    rename_dialog: Option<RenameDialog>,
+    content_settings: Option<ContentSettingsDialog>,
+    save_search: Option<TextDialog>,
+    /// Deletions, renames and exports running on worker threads.
+    maintenance: (
+        std::sync::mpsc::Sender<Maintenance>,
+        std::sync::mpsc::Receiver<Maintenance>,
+    ),
 
     show_preview: bool,
     preview: Option<Preview>,
@@ -408,6 +773,35 @@ impl HDesktopSearchApp {
         let theme_mode = get(KEY_THEME)
             .and_then(|s| ThemeMode::from_key(&s))
             .unwrap_or_default();
+        let columns = get(KEY_COLUMNS)
+            .map(|s| Columns::decode(&s))
+            .unwrap_or_default();
+        let auto_unit = get(KEY_AUTO_UNIT).is_none_or(|s| s == "1");
+        let time_format = get(KEY_TIME_FORMAT)
+            .map(|s| TimeFormat::from_key(&s))
+            .unwrap_or_default();
+        let tab = Tab::from_key(&get(KEY_RIBBON_TAB).unwrap_or_default());
+        let right_tab = RightTab::from_key(&get(KEY_RIGHT_TAB).unwrap_or_default());
+        let kinds = get(KEY_KINDS).unwrap_or_else(|| "fd".into());
+        let include_files = kinds.contains('f');
+        let include_folders = kinds.contains('d');
+        let type_filters = dialogs::normalize_types(&get(KEY_TYPES).unwrap_or_default());
+        let saved_searches = dialogs::decode_saved(&get(KEY_SAVED_SEARCHES).unwrap_or_default());
+        let content_max_mb = get(KEY_CONTENT_MAX_MB)
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(4)
+            .clamp(1, 64);
+        let content_matches = get(KEY_CONTENT_MATCHES)
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(5)
+            .clamp(1, 50);
+        let content_options = ContentOptions {
+            match_case: options.match_case,
+            regex: options.regex,
+            max_file_bytes: content_max_mb * 1024 * 1024,
+            max_matches: content_matches,
+            max_files: FILE_LIMIT,
+        };
         theme::set_mode(theme_mode);
         theme::install(&cc.egui_ctx);
 
@@ -467,8 +861,34 @@ impl HDesktopSearchApp {
             selected: None,
             selected_row: None,
             selected_path: None,
+            selection: Vec::new(),
+            selected_count: 0,
+            anchor: None,
             scroll_to_selected: false,
             visible_rows: 20,
+            shown_bytes: None,
+            tab,
+            columns,
+            auto_unit,
+            time_format,
+            right_tab,
+            include_files,
+            include_folders,
+            type_filters,
+            saved_searches,
+            content_query: String::new(),
+            content: ContentState::new(&cc.egui_ctx),
+            content_due: None,
+            content_options,
+            focus_content: false,
+            file_types: None,
+            export_dialog: None,
+            add_folder: None,
+            delete_dialog: None,
+            rename_dialog: None,
+            content_settings: None,
+            save_search: None,
+            maintenance: std::sync::mpsc::channel(),
             show_preview,
             preview: None,
             preview_loader,
@@ -511,8 +931,9 @@ impl HDesktopSearchApp {
             egui_ctx: cc.egui_ctx.clone(),
             tz_offset: local_offset(),
         };
-        // The hotkey and tray icon exist on Windows only.
-        if app.quick_search && cfg!(windows) {
+        // The hotkey and tray icon exist on Windows only. A second instance leaves them to the
+        // first one, whose hotkey and tray icon are already registered.
+        if app.quick_search && cfg!(windows) && !standalone() {
             app.start_background(&cc.egui_ctx);
         }
         app
@@ -762,7 +1183,18 @@ impl HDesktopSearchApp {
             self.hits = res.hits;
             self.shown = res.index;
             self.shown_sort = res.sort;
+            // Adding up a very long list on every search would cost more than the search itself.
+            self.shown_bytes = (self.hits.len() <= 200_000).then(|| {
+                self.hits
+                    .iter()
+                    .map(|hit| self.shown.volume(hit.vol).entry(hit.idx).size)
+                    .sum()
+            });
             self.restore_selection(res.sort);
+            if !self.content_query.trim().is_empty() {
+                // The content search reads the files of these results, so it follows them.
+                self.schedule_content();
+            }
         }
 
         if let Some(preview) = self.preview_loader.poll()
@@ -778,9 +1210,10 @@ impl HDesktopSearchApp {
         if self.needs_search {
             self.needs_search = false;
             self.searching = true;
+            let text = self.effective_query();
             self.latest_generation =
                 self.searcher
-                    .submit(self.index.clone(), &self.query, self.options, self.sort);
+                    .submit(self.index.clone(), &text, self.options, self.sort);
         }
     }
 
@@ -788,7 +1221,11 @@ impl HDesktopSearchApp {
     fn restore_selection(&mut self, sort: Sort) {
         self.selected = None;
         self.selected_row = None;
+        self.selection.clear();
+        self.selection.resize(self.hits.len(), false);
+        self.selected_count = 0;
         let Some((lower_name, path)) = &self.selected_path else {
+            self.anchor = None;
             return;
         };
         let found = find_row(&self.shown, &self.hits, sort, lower_name, path);
@@ -796,9 +1233,13 @@ impl HDesktopSearchApp {
             Some(row) => {
                 self.selected_row = Some(row);
                 self.selected = Some(self.hits[row]);
+                self.selection[row] = true;
+                self.selected_count = 1;
+                self.anchor = Some(row);
             }
             None => {
                 self.selected_path = None;
+                self.anchor = None;
                 if !self.preview.as_ref().is_some_and(|p| p.dirty) {
                     self.preview = None;
                     self.preview_request = None;
@@ -806,6 +1247,28 @@ impl HDesktopSearchApp {
                 }
             }
         }
+    }
+
+    /// The query the search engine runs: the typed text plus the ribbon's filters.
+    fn effective_query(&self) -> String {
+        compose_query(
+            &self.query,
+            &self.type_filters,
+            self.include_files,
+            self.include_folders,
+        )
+    }
+
+    /// Adds a term (a date or size filter) to the search box and searches again.
+    fn add_query_term(&mut self, term: &str) {
+        let query = self.query.trim_end();
+        if query.is_empty() {
+            self.query = term.to_string();
+        } else {
+            self.query = format!("{query} {term}");
+        }
+        self.submit_search();
+        self.focus_search = true;
     }
 
     fn submit_search(&mut self) {
@@ -835,7 +1298,42 @@ impl HDesktopSearchApp {
         self.select(row);
     }
 
+    /// Makes `row` the focused result and the only selected one.
     fn select(&mut self, row: usize) {
+        self.ensure_selection_len();
+        self.clear_selection_flags();
+        if row < self.selection.len() {
+            self.selection[row] = true;
+            self.selected_count = 1;
+        }
+        self.anchor = Some(row);
+        self.focus_row(row);
+    }
+
+    fn ensure_selection_len(&mut self) {
+        if self.selection.len() != self.hits.len() {
+            self.selection.resize(self.hits.len(), false);
+        }
+    }
+
+    /// Clears every flag; the common empty selection costs nothing.
+    fn clear_selection_flags(&mut self) {
+        if self.selected_count > 0 {
+            self.selection.fill(false);
+        }
+        self.selected_count = 0;
+    }
+
+    fn is_selected(&self, row: usize) -> bool {
+        self.selection.get(row).copied().unwrap_or(false)
+    }
+
+    fn first_selected(&self) -> Option<usize> {
+        self.selection.iter().position(|selected| *selected)
+    }
+
+    /// Moves the preview to `row` without touching the rest of the selection.
+    fn focus_row(&mut self, row: usize) {
         let hit = self.hits[row];
         let v = self.shown.volume(hit.vol);
         self.selected = Some(hit);
@@ -843,6 +1341,168 @@ impl HDesktopSearchApp {
         self.selected_path = Some((v.lower_name(hit.idx).to_string(), v.full_path(hit.idx)));
         self.scroll_to_selected = true;
         self.load_preview();
+    }
+
+    /// Ctrl+click: adds or removes one row.
+    fn toggle_row(&mut self, row: usize) {
+        if self.editing_blocks_selection() {
+            return;
+        }
+        self.ensure_selection_len();
+        let Some(slot) = self.selection.get_mut(row) else {
+            return;
+        };
+        *slot = !*slot;
+        if *slot {
+            self.selected_count += 1;
+        } else {
+            self.selected_count = self.selected_count.saturating_sub(1);
+        }
+        if self.selected_count == 0 {
+            self.selected = None;
+            self.selected_row = None;
+            self.selected_path = None;
+            self.anchor = None;
+            if !self.preview.as_ref().is_some_and(|p| p.dirty) {
+                self.preview = None;
+                self.preview_request = None;
+            }
+            return;
+        }
+        if self.is_selected(row) {
+            self.anchor = Some(row);
+            self.focus_row(row);
+        } else if let Some(first) = self.first_selected() {
+            self.anchor = Some(first);
+            self.focus_row(first);
+        }
+    }
+
+    /// Shift+click: selects everything between the anchor and `row`.
+    fn select_range(&mut self, row: usize) {
+        if self.editing_blocks_selection() {
+            return;
+        }
+        let Some(anchor) = self.anchor else {
+            self.select(row);
+            return;
+        };
+        self.ensure_selection_len();
+        let (low, high) = (anchor.min(row), anchor.max(row));
+        let high = high.min(self.selection.len().saturating_sub(1));
+        let mut added = 0;
+        for slot in &mut self.selection[low..=high] {
+            if !*slot {
+                *slot = true;
+                added += 1;
+            }
+        }
+        self.selected_count += added;
+        self.focus_row(row);
+    }
+
+    fn select_all_rows(&mut self) {
+        if self.hits.is_empty() || self.editing_blocks_selection() {
+            return;
+        }
+        self.selection.clear();
+        self.selection.resize(self.hits.len(), true);
+        self.selected_count = self.hits.len();
+        let row = self.selected_row.unwrap_or(0);
+        self.anchor = Some(row);
+        self.focus_row(row);
+        self.set_status(format!("{} selected", group_digits(self.selected_count)));
+    }
+
+    fn select_no_rows(&mut self) {
+        if self.editing_blocks_selection() {
+            return;
+        }
+        self.clear_selection_flags();
+        self.anchor = None;
+        self.selected = None;
+        self.selected_row = None;
+        self.selected_path = None;
+        self.preview = None;
+        self.preview_request = None;
+        self.edit_when_ready = false;
+    }
+
+    fn invert_selection(&mut self) {
+        if self.hits.is_empty() || self.editing_blocks_selection() {
+            return;
+        }
+        self.ensure_selection_len();
+        for slot in &mut self.selection {
+            *slot = !*slot;
+        }
+        self.selected_count = self.hits.len() - self.selected_count;
+        match self.first_selected() {
+            Some(row) => {
+                self.anchor = Some(row);
+                self.focus_row(row);
+            }
+            None => {
+                self.selected = None;
+                self.selected_row = None;
+                self.selected_path = None;
+                self.anchor = None;
+                self.preview = None;
+                self.preview_request = None;
+            }
+        }
+    }
+
+    /// The focused row or, failing that, the first selected one.
+    fn focused_row(&self) -> Option<usize> {
+        self.selected_row.or_else(|| self.first_selected())
+    }
+
+    /// The file-system paths of the selected rows, for delete, rename and copy.
+    fn action_paths(&self) -> Vec<PathBuf> {
+        let mut paths = Vec::with_capacity(self.selected_count.max(1));
+        if self.selected_count == 0 {
+            if let Some(row) = self.selected_row
+                && let Some(hit) = self.hits.get(row)
+            {
+                let v = self.shown.volume(hit.vol);
+                paths.push(fs_path(&v.full_path(hit.idx)));
+            }
+            return paths;
+        }
+        for (row, selected) in self.selection.iter().enumerate() {
+            if !selected {
+                continue;
+            }
+            if let Some(hit) = self.hits.get(row) {
+                let v = self.shown.volume(hit.vol);
+                paths.push(fs_path(&v.full_path(hit.idx)));
+            }
+        }
+        paths
+    }
+
+    fn editing_blocks_selection(&mut self) -> bool {
+        if self.preview.as_ref().is_some_and(|p| p.dirty) {
+            self.set_status("Finish or discard the edit before selecting more files");
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Selects the result with this path, when it is still in the list.
+    fn select_path(&mut self, path: &Path) {
+        let text = path.to_string_lossy();
+        let target = text.strip_prefix(r"\\?\").unwrap_or(&text);
+        let row = self.hits.iter().position(|hit| {
+            let v = self.shown.volume(hit.vol);
+            v.full_path(hit.idx) == target
+        });
+        if let Some(row) = row {
+            self.request_select(row);
+            self.anchor = Some(row);
+        }
     }
 
     /// Selects the item a pending selection named, wherever the latest results put it.
@@ -895,6 +1555,47 @@ impl HDesktopSearchApp {
     }
 
     fn run_action(&mut self, action: RowAction, ctx: &egui::Context) {
+        // Copy, delete and rename apply to the whole selection; the rest to the focused row.
+        if matches!(
+            action,
+            RowAction::CopyPath | RowAction::Delete | RowAction::Rename
+        ) {
+            if self.selected_count > ACTION_LIMIT {
+                self.set_status(format!(
+                    "Too many items selected (limit {}); narrow the results first",
+                    group_digits(ACTION_LIMIT)
+                ));
+                return;
+            }
+            let paths = self.action_paths();
+            if paths.is_empty() {
+                self.set_status("Select a result first");
+                return;
+            }
+            match action {
+                RowAction::CopyPath => {
+                    let text = paths
+                        .iter()
+                        .map(|p| p.to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    ctx.copy_text(text);
+                    self.set_status(format!(
+                        "Copied {} path{}",
+                        paths.len(),
+                        if paths.len() == 1 { "" } else { "s" }
+                    ));
+                }
+                RowAction::Delete => {
+                    self.delete_dialog = Some(DeleteDialog::new(paths));
+                }
+                RowAction::Rename => {
+                    self.rename_dialog = Some(RenameDialog::new(paths));
+                }
+                _ => unreachable!(),
+            }
+            return;
+        }
         let Some(hit) = self.selected else { return };
         let v = self.shown.volume(hit.vol);
         let full = v.full_path(hit.idx);
@@ -947,11 +1648,6 @@ impl HDesktopSearchApp {
                     |_| {},
                 )
             }),
-            RowAction::CopyPath => {
-                ctx.copy_text(full.clone());
-                self.set_status("Copied full path");
-                Ok(())
-            }
             RowAction::CopyName => {
                 ctx.copy_text(name);
                 self.set_status("Copied name");
@@ -977,6 +1673,7 @@ impl HDesktopSearchApp {
                 self.set_status(format!("Excluded folder from index: {full}"));
                 Ok(())
             }
+            RowAction::Delete | RowAction::Rename | RowAction::CopyPath => unreachable!(),
         };
         if let Err(e) = result {
             self.set_status(format!("Failed: {e}"));
@@ -1028,6 +1725,285 @@ impl HDesktopSearchApp {
                 confirm => self.editor_confirm = Some(confirm),
             }
         }
+    }
+
+    // ── Content search ──
+
+    /// Restarts the content search once typing has settled.
+    fn schedule_content(&mut self) {
+        self.content_due = Some(Instant::now() + CONTENT_DEBOUNCE);
+    }
+
+    fn maybe_start_content(&mut self) {
+        let Some(due) = self.content_due else { return };
+        if Instant::now() < due {
+            return;
+        }
+        self.content_due = None;
+        self.start_content_search();
+    }
+
+    fn start_content_search(&mut self) {
+        let query = self.content_query.trim().to_string();
+        if query.is_empty() {
+            self.content.clear();
+            return;
+        }
+        // The preview's own "Match case" and "Regular expression" toggles apply here too.
+        let options = ContentOptions {
+            match_case: self.options.match_case,
+            regex: self.options.regex,
+            ..self.content_options
+        };
+        let paths = self.content_paths();
+        self.content.error = None;
+        self.content.files.clear();
+        self.content.query = query.clone();
+        self.content.started = Some(Instant::now());
+        self.content.elapsed = None;
+        match self.content.searcher.start(paths, &query, options) {
+            Ok(true) => {
+                self.content.running = true;
+                let progress = self.content.searcher.progress();
+                self.content.total = progress.total;
+                self.content.scanned = progress.scanned;
+                self.content.matched_files = 0;
+                self.content.matched_lines = 0;
+                self.right_tab = RightTab::Content;
+            }
+            Ok(false) => {
+                self.content.running = false;
+            }
+            Err(e) => {
+                self.content.running = false;
+                self.content.error = Some(e);
+            }
+        }
+    }
+
+    /// The files content search reads: the files of the current results, within the size limit.
+    fn content_paths(&self) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        for hit in self.hits.iter() {
+            if paths.len() >= FILE_LIMIT {
+                break;
+            }
+            let v = self.shown.volume(hit.vol);
+            let entry = v.entry(hit.idx);
+            if entry.is_dir() || entry.size == 0 || entry.size > self.content_options.max_file_bytes
+            {
+                continue;
+            }
+            paths.push(fs_path(&v.full_path(hit.idx)));
+        }
+        paths
+    }
+
+    fn poll_content(&mut self) {
+        for file in self.content.searcher.poll() {
+            self.content.files.push(file);
+        }
+        let progress = self.content.searcher.progress();
+        self.content.scanned = progress.scanned;
+        self.content.total = progress.total;
+        let (files, lines) = self.content.searcher.matched();
+        self.content.matched_files = files;
+        self.content.matched_lines = lines;
+        self.content.running = self.content.searcher.is_running();
+        if !self.content.running
+            && self.content.elapsed.is_none()
+            && let Some(started) = self.content.started
+        {
+            self.content.elapsed = Some(started.elapsed());
+        }
+    }
+
+    // ── Deleting, renaming and exporting ──
+
+    /// Deletes on a worker thread: a folder can hold thousands of files.
+    fn delete_paths(&mut self, paths: Vec<PathBuf>, ctx: &egui::Context) {
+        if paths.is_empty() {
+            return;
+        }
+        let total = paths.len();
+        let tx = self.maintenance.0.clone();
+        let repaint = ctx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("delete".into())
+            .spawn(move || {
+                let mut deleted = 0;
+                let mut failure = None;
+                for path in &paths {
+                    let result = if path.is_dir() {
+                        std::fs::remove_dir_all(path)
+                    } else {
+                        std::fs::remove_file(path)
+                    };
+                    match result {
+                        Ok(()) => deleted += 1,
+                        Err(e) => {
+                            failure = Some(format!(
+                                "Deleted {deleted} of {total} items; {}: {e}",
+                                path.display()
+                            ));
+                            break;
+                        }
+                    }
+                }
+                let message = failure.map_or(Maintenance::Deleted(deleted), Maintenance::Failed);
+                let _ = tx.send(message);
+                repaint.request_repaint();
+            });
+        match spawned {
+            Ok(_) => self.set_status("Deleting…"),
+            Err(e) => self.set_status(format!("Cannot start deleting: {e}")),
+        }
+    }
+
+    fn apply_rename(&mut self, plan: RenamePlan, ctx: &egui::Context) {
+        if plan.is_empty() {
+            return;
+        }
+        let total = plan.pairs.len();
+        let tx = self.maintenance.0.clone();
+        let repaint = ctx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("rename".into())
+            .spawn(move || {
+                let message = match rename::apply(&plan) {
+                    Ok(done) => Maintenance::Renamed(done),
+                    Err((done, e)) => {
+                        Maintenance::Failed(format!("Renamed {done} of {total}; {e}"))
+                    }
+                };
+                let _ = tx.send(message);
+                repaint.request_repaint();
+            });
+        match spawned {
+            Ok(_) => self.set_status("Renaming…"),
+            Err(e) => self.set_status(format!("Cannot start renaming: {e}")),
+        }
+    }
+
+    /// Writes the current results from a snapshot, so sorting or typing can go on meanwhile.
+    fn export_results(&mut self, path: PathBuf, html: bool, ctx: &egui::Context) {
+        let index = self.shown.clone();
+        let hits = Arc::clone(&self.hits);
+        let tz = self.tz_offset;
+        let format = self.time_format;
+        let query = self.query.clone();
+        let tx = self.maintenance.0.clone();
+        let repaint = ctx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("export".into())
+            .spawn(move || {
+                let mut rows = Vec::new();
+                let mut truncated = false;
+                for hit in hits.iter() {
+                    if rows.len() >= export::MAX_ROWS {
+                        truncated = true;
+                        break;
+                    }
+                    let volume = index.volume(hit.vol);
+                    let entry = volume.entry(hit.idx);
+                    rows.push(export::Row {
+                        name: volume.name(hit.idx).to_string(),
+                        folder: volume.parent_path(hit.idx),
+                        size: entry.size,
+                        modified: time_text(entry.mtime, tz, format),
+                    });
+                }
+                let count = rows.len();
+                let written = if html {
+                    std::fs::write(&path, export::html(&rows, &query))
+                } else {
+                    export::write_csv(&path, &rows)
+                };
+                let message = match written {
+                    Ok(()) => Maintenance::Exported {
+                        path,
+                        rows: count,
+                        truncated,
+                    },
+                    Err(e) => {
+                        Maintenance::Failed(format!("Export to {} failed: {e}", path.display()))
+                    }
+                };
+                let _ = tx.send(message);
+                repaint.request_repaint();
+            });
+        match spawned {
+            Ok(_) => self.set_status("Exporting…"),
+            Err(e) => self.set_status(format!("Cannot start exporting: {e}")),
+        }
+    }
+
+    fn print_results(&mut self, ctx: &egui::Context) {
+        let path = std::env::temp_dir().join("h-desktop-search-results.html");
+        self.export_results(path, true, ctx);
+    }
+
+    fn poll_maintenance(&mut self, ctx: &egui::Context) {
+        while let Ok(message) = self.maintenance.1.try_recv() {
+            match message {
+                Maintenance::Deleted(count) => {
+                    self.set_status(format!(
+                        "Deleted {} item{}",
+                        group_digits(count),
+                        if count == 1 { "" } else { "s" }
+                    ));
+                    self.select_no_rows();
+                    self.rescan();
+                }
+                Maintenance::Renamed(count) => {
+                    self.set_status(format!(
+                        "Renamed {} item{}",
+                        group_digits(count),
+                        if count == 1 { "" } else { "s" }
+                    ));
+                    self.rescan();
+                }
+                Maintenance::Exported {
+                    path,
+                    rows,
+                    truncated,
+                } => {
+                    let mut text =
+                        format!("Exported {} rows to {}", group_digits(rows), path.display());
+                    if truncated {
+                        text.push_str(&format!(
+                            " (the first {} only)",
+                            group_digits(export::MAX_ROWS)
+                        ));
+                    }
+                    self.set_status(text);
+                    if path.extension().is_some_and(|ext| ext == "html")
+                        && let Err(e) = self.shell_in_background(ctx, move || actions::open(&path))
+                    {
+                        self.set_status(format!("Failed: {e}"));
+                    }
+                }
+                Maintenance::Failed(e) => self.set_status(e),
+            }
+        }
+    }
+
+    fn saved_search(&mut self, name: &str) {
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        let query = self.query.clone();
+        self.saved_searches.retain(|(saved, _)| saved != name);
+        self.saved_searches.push((name.to_string(), query));
+        self.saved_searches.sort_by(|a, b| a.0.cmp(&b.0));
+        self.set_status(format!("Saved search “{name}”"));
+    }
+
+    fn load_saved_search(&mut self, query: &str) {
+        self.query = query.to_string();
+        self.submit_search();
+        self.focus_search = true;
     }
 
     fn rescan(&mut self) {
@@ -1261,13 +2237,17 @@ impl HDesktopSearchApp {
         let search_focused = focused == Some(egui::Id::unique(SEARCH_BOX_ID));
         let editing_text = ctx.text_edit_focused()
             && focused.is_some_and(|id| {
-                id != egui::Id::unique(SEARCH_BOX_ID) && id != egui::Id::unique(PREVIEW_TEXT_ID)
+                id != egui::Id::unique(SEARCH_BOX_ID)
+                    && id != egui::Id::unique(CONTENT_BOX_ID)
+                    && id != egui::Id::unique(PREVIEW_TEXT_ID)
             });
-        // Settings and Help take Enter and the arrows for their own buttons, not for the results.
-        let dialog_open = self.show_settings || self.show_help || self.show_keymap;
+        // Settings, Help and the ribbon's dialogs take Enter and the arrows for their own controls.
+        let dialog_open =
+            self.show_settings || self.show_help || self.show_keymap || self.any_dialog_open();
         let mut nav: isize = 0;
         let mut jump: Option<bool> = None; // Some(true) = end, Some(false) = start
         let mut action = None;
+        let mut select_all = false;
         let (mut f1, mut f2, mut f5, mut find, mut save, mut esc) =
             (false, false, false, false, false, false);
         let (mut keymap, mut settings_shortcut) = (false, false);
@@ -1322,7 +2302,10 @@ impl HDesktopSearchApp {
                 action = Some(RowAction::EditExternal);
             } else if i.consume_key(Modifiers::NONE, Key::F4) {
                 action = Some(RowAction::EditInline);
+            } else if i.consume_key(Modifiers::NONE, Key::Delete) {
+                action = Some(RowAction::Delete);
             }
+            select_all = i.consume_key(Modifiers::COMMAND, Key::A);
         });
 
         if f1 {
@@ -1357,22 +2340,31 @@ impl HDesktopSearchApp {
             self.save_edit(false, None, ctx);
         }
         if esc {
-            if self.show_keymap {
+            if self.any_dialog_open() {
+                self.close_dialogs();
+            } else if self.show_keymap {
                 self.show_keymap = false;
             } else if self.show_help || self.show_settings {
                 self.show_help = false;
                 self.show_settings = false;
+            } else if !self.content_query.is_empty() {
+                self.content_query.clear();
+                self.content.clear();
+                self.content_due = None;
             } else if !self.query.is_empty() {
                 self.query.clear();
                 self.submit_search();
             }
             self.focus_search = true;
         }
+        if select_all {
+            self.select_all_rows();
+        }
 
         let len = self.hits.len();
         if len > 0 {
             if nav != 0 {
-                let target = match self.selected_row {
+                let target = match self.focused_row() {
                     Some(r) => (r as isize + nav).clamp(0, len as isize - 1) as usize,
                     None => 0,
                 };
@@ -1394,129 +2386,770 @@ impl HDesktopSearchApp {
 
     // ── Panels ──
 
-    fn menu_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    // ── Ribbon ──
+
+    fn ribbon(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let mut picked_theme = None;
-        ui.horizontal(|ui| {
-            app_mark(ui);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.label(RichText::new("H-DesktopSearch").strong().size(15.0));
-                ui.label(
-                    RichText::new("Instant file search")
-                        .size(10.5)
-                        .color(theme::muted()),
-                );
-            });
-            ui.add_space(8.0);
-            egui::MenuBar::new().ui(ui, |ui| {
-                ui.menu_button("File", |ui| {
+        let compact = header_compact(ui.available_width());
+        // The right-hand controls are laid out first, from the right edge, so they always stay
+        // inside the window however narrow it is; the mark, File menu and tabs then take the
+        // width that is left.
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui.button("Settings").clicked() {
+                self.show_settings = true;
+                self.show_help = false;
+                self.show_keymap = false;
+            }
+            let shortcuts = if compact { "?" } else { "Shortcuts" };
+            if ui
+                .button(shortcuts)
+                .on_hover_text("Show the keyboard map (?)")
+                .clicked()
+            {
+                self.show_keymap = true;
+                self.show_help = false;
+            }
+            ui.menu_button("Theme", |ui| {
+                for mode in ThemeMode::ALL {
                     if ui
-                        .add(egui::Button::new("Re-index everything").shortcut_text("F5"))
+                        .selectable_label(self.theme == mode, mode.label())
                         .clicked()
                     {
-                        self.rescan();
+                        picked_theme = Some(mode);
                         ui.close();
                     }
-                    if cfg!(windows)
-                        && !self.indexer.fast_indexing()
-                        && ui
-                            .add_enabled(
-                                self.helper_start.is_none(),
-                                egui::Button::new(
-                                    "Fast NTFS indexing (asks for administrator rights)",
-                                ),
-                            )
-                            .clicked()
-                    {
-                        ui.close();
-                        self.start_fast_indexing(ctx);
-                    }
-                    if ui
-                        .add(egui::Button::new("Settings").shortcut_text("Ctrl+,"))
-                        .clicked()
-                    {
-                        self.show_settings = true;
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui.button("Exit").clicked() {
-                        self.quit(ctx);
-                    }
-                });
-                ui.menu_button("Search", |ui| {
-                    let before = self.options;
-                    ui.checkbox(&mut self.options.match_case, "Match case");
-                    ui.checkbox(&mut self.options.match_path, "Match full path");
-                    ui.checkbox(&mut self.options.regex, "Regular expression");
-                    if self.options != before {
-                        self.submit_search();
-                    }
-                });
-                ui.menu_button("View", |ui| {
-                    let editing = self.preview.as_ref().is_some_and(|p| p.editing);
-                    let item = egui::Button::selectable(self.show_preview, "Preview pane")
-                        .shortcut_text("F2");
-                    if ui.add_enabled(!editing, item).clicked() {
-                        self.show_preview = !self.show_preview;
-                        self.load_preview();
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui
-                        .add(egui::Button::new("Keyboard map").shortcut_text("?"))
-                        .clicked()
-                    {
-                        self.show_keymap = true;
-                        ui.close();
-                    }
-                });
-                ui.menu_button("Help", |ui| {
-                    if ui
-                        .add(egui::Button::new("Search syntax & shortcuts").shortcut_text("F1"))
-                        .clicked()
-                    {
-                        self.show_help = true;
-                        ui.close();
-                    }
-                    if ui
-                        .add(egui::Button::new("Keyboard map").shortcut_text("?"))
-                        .clicked()
-                    {
-                        self.show_keymap = true;
-                        ui.close();
-                    }
-                });
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Settings").clicked() {
-                    self.show_settings = true;
-                    self.show_help = false;
-                    self.show_keymap = false;
                 }
-                if ui
-                    .button("Shortcuts")
-                    .on_hover_text("Show the keyboard map (?)")
-                    .clicked()
-                {
-                    self.show_keymap = true;
-                    self.show_help = false;
-                }
-                ui.menu_button("Theme", |ui| {
-                    for mode in ThemeMode::ALL {
-                        if ui
-                            .selectable_label(self.theme == mode, mode.label())
-                            .clicked()
-                        {
-                            picked_theme = Some(mode);
-                            ui.close();
-                        }
-                    }
-                });
+            });
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                app_mark(ui);
+                ui.add_space(4.0);
+                ui.menu_button("File", |ui| self.file_menu(ui, ctx));
+                ui.add_space(2.0);
+                ribbon::tabs(ui, &mut self.tab);
             });
         });
         if let Some(mode) = picked_theme {
             self.choose_theme(ctx, mode);
         }
+        ui.add_space(2.0);
+        egui::ScrollArea::horizontal()
+            .id_salt("ribbon")
+            .max_height(78.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    match self.tab {
+                        Tab::Home => self.ribbon_home(ui, ctx),
+                        Tab::Operations => self.ribbon_operations(ui, ctx),
+                        Tab::View => self.ribbon_view(ui, ctx),
+                        Tab::Options => self.ribbon_options(ui, ctx),
+                    }
+                });
+            });
+    }
+
+    fn file_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if ui.button("Add directory…").clicked() {
+            self.add_folder = Some(TextDialog::new(
+                "Add directory",
+                "Folder to index (with everything inside it):",
+                r"C:\Users\me\Documents\projects",
+                "",
+            ));
+            ui.close();
+        }
+        if ui
+            .add(egui::Button::new("Refresh").shortcut_text("F5"))
+            .clicked()
+        {
+            self.rescan();
+            ui.close();
+        }
+        if ui.button("New instance").clicked() {
+            if let Err(e) = actions::new_instance() {
+                self.set_status(format!("Failed: {e}"));
+            }
+            ui.close();
+        }
+        ui.separator();
+        if ui.button("Export…").clicked() {
+            self.export_dialog = Some(dialogs::export_dialog());
+            ui.close();
+        }
+        if ui.button("Print list").clicked() {
+            self.print_results(ctx);
+            ui.close();
+        }
+        ui.separator();
+        if cfg!(windows)
+            && !self.indexer.fast_indexing()
+            && ui
+                .add_enabled(
+                    self.helper_start.is_none(),
+                    egui::Button::new("Fast NTFS indexing (asks for administrator rights)"),
+                )
+                .clicked()
+        {
+            self.start_fast_indexing(ctx);
+            ui.close();
+        }
+        if ui
+            .add(egui::Button::new("Settings").shortcut_text("Ctrl+,"))
+            .clicked()
+        {
+            self.show_settings = true;
+            ui.close();
+        }
+        if ui
+            .add(egui::Button::new("Help").shortcut_text("F1"))
+            .clicked()
+        {
+            self.show_help = true;
+            ui.close();
+        }
+        ui.separator();
+        if ui.button("Exit").clicked() {
+            self.quit(ctx);
+        }
+    }
+
+    fn ribbon_home(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ribbon::group(ui, "File filters", |ui| {
+            if ribbon::toggle(
+                ui,
+                "🗋",
+                "Include files",
+                self.include_files,
+                true,
+                "Show files in the results",
+            ) {
+                self.include_files = !self.include_files;
+                if !self.include_files && !self.include_folders {
+                    self.include_folders = true;
+                }
+                self.submit_search();
+            }
+            if ribbon::toggle(
+                ui,
+                "🗀",
+                "Include folders",
+                self.include_folders,
+                true,
+                "Show folders in the results",
+            ) {
+                self.include_folders = !self.include_folders;
+                if !self.include_files && !self.include_folders {
+                    self.include_files = true;
+                }
+                self.submit_search();
+            }
+            if ribbon::button(
+                ui,
+                "＋",
+                "File types",
+                true,
+                "Keep only the file types you pick",
+            ) {
+                self.file_types = Some(FileTypesDialog::new(&self.type_filters));
+            }
+        });
+        ribbon::group_gap(ui);
+        ribbon::group(ui, "Search", |ui| {
+            if ribbon::button(
+                ui,
+                "⌕",
+                "Content",
+                true,
+                "Search inside the files of the current results",
+            ) {
+                self.focus_content = true;
+                self.right_tab = RightTab::Content;
+                if !self.show_preview {
+                    self.show_preview = true;
+                }
+            }
+            if ribbon::button(ui, "↻", "Rescan", true, "Re-index everything (F5)") {
+                self.rescan();
+            }
+            ribbon::pro(
+                ui,
+                "🗜",
+                "Search in ZIPs",
+                "Searching inside ZIP archives is not part of this build.",
+            );
+            ribbon::pro(
+                ui,
+                "🕒",
+                "New files",
+                "This build indexes at startup and on request rather than watching for new files.",
+            );
+        });
+        ribbon::group_gap(ui);
+        ribbon::group(ui, "Date filters", |ui| {
+            let picked = ribbon::menu_button(
+                ui,
+                "▤",
+                "Date modified",
+                "Add a last-modified filter to the search",
+                |ui| {
+                    let mut picked = None;
+                    for (label, term) in DATE_TERMS {
+                        if ui.button(*label).clicked() {
+                            picked = Some(*term);
+                            ui.close();
+                        }
+                    }
+                    ui.separator();
+                    if ui.button("Clear date filters").clicked() {
+                        picked = Some("");
+                        ui.close();
+                    }
+                    picked
+                },
+            )
+            .flatten();
+            if let Some(term) = picked {
+                if term.is_empty() {
+                    self.remove_query_prefix(&["dm:", "modified:", "datemodified:"]);
+                    self.submit_search();
+                } else {
+                    self.add_query_term(term);
+                }
+            }
+            ribbon::pro(
+                ui,
+                "▤",
+                "Date accessed",
+                "The index keeps last-modified times only.",
+            );
+            ribbon::pro(
+                ui,
+                "▤",
+                "Date created",
+                "The index keeps last-modified times only.",
+            );
+        });
+        ribbon::group_gap(ui);
+        ribbon::group(ui, "Size filters", |ui| {
+            let picked = ribbon::menu_button(
+                ui,
+                "▥",
+                "File size",
+                "Add a size filter to the search",
+                |ui| {
+                    let mut picked = None;
+                    for (label, term) in SIZE_TERMS {
+                        if ui.button(*label).clicked() {
+                            picked = Some(*term);
+                            ui.close();
+                        }
+                    }
+                    ui.separator();
+                    if ui.button("Clear size filters").clicked() {
+                        picked = Some("");
+                        ui.close();
+                    }
+                    picked
+                },
+            )
+            .flatten();
+            if let Some(term) = picked {
+                if term.is_empty() {
+                    self.remove_query_prefix(&["size:"]);
+                    self.submit_search();
+                } else {
+                    self.add_query_term(term);
+                }
+            }
+        });
+        ribbon::group_gap(ui);
+        ribbon::group(ui, "Result list", |ui| {
+            let editing = self.preview.as_ref().is_some_and(|p| p.editing);
+            if ribbon::toggle(
+                ui,
+                "▤",
+                "Preview pane",
+                self.show_preview,
+                !editing,
+                "Show the preview pane (F2)",
+            ) {
+                self.show_preview = !self.show_preview;
+                if self.show_preview {
+                    self.right_tab = RightTab::Preview;
+                    self.load_preview();
+                }
+            }
+            self.sort_button(ui);
+        });
+        ribbon::group_gap(ui);
+        ribbon::group(ui, "My searches", |ui| {
+            if ribbon::pro_live(
+                ui,
+                "＋",
+                "Save search",
+                !self.query.trim().is_empty(),
+                "Remember the current search under a name",
+            ) {
+                self.save_search = Some(TextDialog::new(
+                    "Save search",
+                    "Name of this search:",
+                    "e.g. Invoices",
+                    "",
+                ));
+            }
+            let picked =
+                ribbon::menu_button(ui, "★", "My searches", "Load a saved search", |ui| {
+                    if self.saved_searches.is_empty() {
+                        ui.weak("No saved searches yet.");
+                        return None;
+                    }
+                    let mut picked = None;
+                    for (name, query) in self.saved_searches.clone() {
+                        if ui
+                            .add(egui::Button::new(format!("{name}   ·   {query}")))
+                            .clicked()
+                        {
+                            picked = Some((name, query));
+                            ui.close();
+                        }
+                    }
+                    ui.separator();
+                    if ui.button("Forget all saved searches").clicked() {
+                        picked = Some((String::new(), String::new()));
+                        ui.close();
+                    }
+                    picked
+                })
+                .flatten();
+            if let Some((name, query)) = picked {
+                if name.is_empty() {
+                    self.saved_searches.clear();
+                    self.set_status("Forgot every saved search");
+                } else {
+                    self.load_saved_search(&query);
+                    self.set_status(format!("Loaded “{name}”"));
+                }
+            }
+        });
+        ribbon::group_gap(ui);
+        ribbon::group(ui, "Tools", |ui| {
+            if ribbon::button(
+                ui,
+                "⚙",
+                "Settings",
+                true,
+                "Drives, folders, themes, quick search and the index cache",
+            ) {
+                self.show_settings = true;
+            }
+            if ribbon::button(
+                ui,
+                "?",
+                "Central index",
+                true,
+                "How the index is built and where it is cached",
+            ) {
+                self.show_help = true;
+            }
+        });
+        let _ = ctx;
+    }
+
+    fn ribbon_operations(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let has = self.selected_row.is_some() || self.selected_count > 0;
+        let selected = self.selected_count;
+        ribbon::group(ui, "Open", |ui| {
+            if ribbon::button(ui, "▶", "Open", has, "Open the selected item (Enter)") {
+                self.run_action(RowAction::Open, ctx);
+            }
+            if ribbon::button(
+                ui,
+                "🗀",
+                "Open file location",
+                has && cfg!(windows),
+                "Show the item in its folder (Ctrl+Enter)",
+            ) {
+                self.run_action(RowAction::Reveal, ctx);
+            }
+            if ribbon::button(
+                ui,
+                "▤",
+                "Properties",
+                has && cfg!(windows),
+                "Windows file properties (Alt+Enter)",
+            ) {
+                self.run_action(RowAction::Properties, ctx);
+            }
+        });
+        ribbon::group_gap(ui);
+        ribbon::group(ui, "Clipboard", |ui| {
+            if ribbon::button(
+                ui,
+                "⧉",
+                "Copy path",
+                has,
+                "Copy the full path of every selected file (Ctrl+Shift+C)",
+            ) {
+                self.run_action(RowAction::CopyPath, ctx);
+            }
+            if ribbon::button(ui, "⧉", "Copy name", has, "Copy the file name") {
+                self.run_action(RowAction::CopyName, ctx);
+            }
+        });
+        ribbon::group_gap(ui);
+        ribbon::group(ui, "Organize", |ui| {
+            if ribbon::button(
+                ui,
+                "✕",
+                "Delete",
+                has,
+                "Delete the selected items after one confirmation (Del)",
+            ) {
+                self.run_action(RowAction::Delete, ctx);
+            }
+            if ribbon::pro_live(
+                ui,
+                "✎",
+                "Bulk rename",
+                has,
+                "Find and replace text in the names of the selected files",
+            ) {
+                self.run_action(RowAction::Rename, ctx);
+            }
+        });
+        ribbon::group_gap(ui);
+        ribbon::group(ui, "Select", |ui| {
+            let any = !self.hits.is_empty();
+            if ribbon::button(ui, "✔", "Select all", any, "Select every result (Ctrl+A)") {
+                self.select_all_rows();
+            }
+            if ribbon::button(ui, "✕", "Select none", selected > 0, "Clear the selection") {
+                self.select_no_rows();
+            }
+            if ribbon::button(
+                ui,
+                "⇄",
+                "Invert selection",
+                any,
+                "Select what is not selected",
+            ) {
+                self.invert_selection();
+            }
+        });
+        ribbon::group_gap(ui);
+        ribbon::group(ui, "Export", |ui| {
+            if ribbon::button(
+                ui,
+                "⤓",
+                "Export",
+                !self.hits.is_empty(),
+                "Write the current results as CSV",
+            ) {
+                self.export_dialog = Some(dialogs::export_dialog());
+            }
+            if ribbon::button(
+                ui,
+                "🖶",
+                "Print list",
+                !self.hits.is_empty(),
+                "Open a printable page of the current results",
+            ) {
+                self.print_results(ctx);
+            }
+        });
+        if selected > 0 {
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(format!("{selected} selected"))
+                    .color(theme::muted())
+                    .size(11.0),
+            );
+        }
+    }
+
+    fn ribbon_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ribbon::group(ui, "Unit", |ui| {
+            if ribbon::toggle(
+                ui,
+                "▥",
+                "Automatic unit",
+                self.auto_unit,
+                true,
+                "Show sizes as KB, MB and GB instead of bytes",
+            ) {
+                self.auto_unit = !self.auto_unit;
+            }
+        });
+        ribbon::group_gap(ui);
+        ribbon::group(ui, "Date and time", |ui| {
+            let picked = ribbon::menu_button(
+                ui,
+                "▤",
+                "Date format",
+                "How last-modified times are written",
+                |ui| {
+                    let mut picked = None;
+                    for format in TimeFormat::ALL {
+                        if ui
+                            .selectable_label(self.time_format == format, format.label())
+                            .clicked()
+                        {
+                            picked = Some(format);
+                            ui.close();
+                        }
+                    }
+                    picked
+                },
+            )
+            .flatten();
+            if let Some(format) = picked {
+                self.time_format = format;
+            }
+        });
+        ribbon::group_gap(ui);
+        ribbon::group(ui, "Font size", |ui| {
+            let picked =
+                ribbon::menu_button(ui, "A", "Font size", "Scale the whole window", |ui| {
+                    let mut picked = None;
+                    for percent in [90, 100, 110, 125, 150] {
+                        let current = (ctx.zoom_factor() * 100.0).round() as i32;
+                        if ui
+                            .selectable_label(current == percent, format!("{percent}%"))
+                            .clicked()
+                        {
+                            picked = Some(percent);
+                            ui.close();
+                        }
+                    }
+                    picked
+                })
+                .flatten();
+            if let Some(percent) = picked {
+                ctx.set_zoom_factor(percent as f32 / 100.0);
+            }
+        });
+        ribbon::group_gap(ui);
+        ribbon::group(ui, "Visible columns", |ui| {
+            let _ = ribbon::menu_button(
+                ui,
+                "▦",
+                "Visible columns",
+                "Choose the columns of the result list",
+                |ui| {
+                    let mut columns = self.columns;
+                    for kind in ColumnKind::ALL {
+                        let mut on = columns.shows(kind);
+                        if ui.checkbox(&mut on, kind.label()).changed() {
+                            columns.set(kind, on);
+                        }
+                    }
+                    if ColumnKind::ALL.iter().all(|kind| !columns.shows(*kind)) {
+                        columns.set(ColumnKind::Name, true);
+                    }
+                    self.columns = columns;
+                },
+            );
+        });
+        ribbon::group_gap(ui);
+        ribbon::group(ui, "Show or hide", |ui| {
+            let editing = self.preview.as_ref().is_some_and(|p| p.editing);
+            if ribbon::toggle(
+                ui,
+                "▤",
+                "Preview pane",
+                self.show_preview && self.right_tab == RightTab::Preview,
+                !editing,
+                "Show the file preview (F2)",
+            ) {
+                if self.show_preview && self.right_tab == RightTab::Preview {
+                    self.show_preview = false;
+                } else {
+                    self.show_preview = true;
+                    self.right_tab = RightTab::Preview;
+                    self.load_preview();
+                }
+            }
+            if ribbon::toggle(
+                ui,
+                "⌕",
+                "Content results",
+                self.show_preview && self.right_tab == RightTab::Content,
+                true,
+                "Show the content-search pane",
+            ) {
+                self.show_preview = true;
+                self.right_tab = RightTab::Content;
+            }
+        });
+        ribbon::group_gap(ui);
+        ribbon::group(ui, "Sort", |ui| {
+            if ribbon::button(ui, "⏶", "Ascending", true, "Sort in ascending order") {
+                self.sort.descending = false;
+                self.submit_search();
+            }
+            if ribbon::button(ui, "⏷", "Descending", true, "Sort in descending order") {
+                self.sort.descending = true;
+                self.submit_search();
+            }
+        });
+    }
+
+    fn ribbon_options(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ribbon::group(ui, "Application", |ui| {
+            if ribbon::button(
+                ui,
+                "A",
+                "Language",
+                true,
+                "H-DesktopSearch is available in English only",
+            ) {
+                self.set_status("English is the only language in this build");
+            }
+            if ribbon::button(
+                ui,
+                "⚙",
+                "Miscellaneous",
+                true,
+                "Drives, folders, themes, quick search and the index cache",
+            ) {
+                self.show_settings = true;
+            }
+            if ribbon::button(
+                ui,
+                "🔒",
+                "Start as administrator",
+                cfg!(windows) && !self.indexer.elevated,
+                "Restart with administrator rights (fast NTFS indexing)",
+            ) {
+                match actions::start_as_administrator() {
+                    Ok(()) => self.quit(ctx),
+                    Err(e) => self.set_status(format!("Could not start as administrator: {e}")),
+                }
+            }
+        });
+        ribbon::group_gap(ui);
+        ribbon::group(ui, "Filter options", |ui| {
+            if ribbon::button(
+                ui,
+                "＋",
+                "File types",
+                true,
+                "Choose which file types the results keep",
+            ) {
+                self.file_types = Some(FileTypesDialog::new(&self.type_filters));
+            }
+            if ribbon::button(
+                ui,
+                "⊘",
+                "Exclude filter",
+                true,
+                "Folders left out of the index",
+            ) {
+                self.show_settings = true;
+            }
+        });
+        ribbon::group_gap(ui);
+        ribbon::group(ui, "Content search", |ui| {
+            if ribbon::button(
+                ui,
+                "⌕",
+                "Configure content search",
+                true,
+                "File size and per-file match limits",
+            ) {
+                self.content_settings = Some(ContentSettingsDialog::new(
+                    self.content_options.max_file_bytes / (1024 * 1024),
+                    self.content_options.max_matches,
+                ));
+            }
+        });
+        ribbon::group_gap(ui);
+        ribbon::group(ui, "Help", |ui| {
+            if ribbon::button(
+                ui,
+                "?",
+                "Learn about the index",
+                true,
+                "Search syntax, shortcuts and how indexing works",
+            ) {
+                self.show_help = true;
+            }
+            if ribbon::button(ui, "⌨", "Keyboard map", true, "Every shortcut (?)") {
+                self.show_keymap = true;
+            }
+        });
+        let _ = ctx;
+    }
+
+    /// The sort menu, shared by the Home, View and result-table controls.
+    fn sort_button(&mut self, ui: &mut egui::Ui) {
+        let picked = ribbon::menu_button(
+            ui,
+            "⇅",
+            "Sort by",
+            "Choose the order of the results",
+            |ui| {
+                let mut picked: Option<Sort> = None;
+                for key in [
+                    SortKey::Name,
+                    SortKey::Path,
+                    SortKey::Size,
+                    SortKey::Modified,
+                ] {
+                    if ui
+                        .selectable_label(self.sort.key == key, sort_label(key))
+                        .clicked()
+                    {
+                        picked = Some(Sort {
+                            key,
+                            descending: self.sort.descending,
+                        });
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                if ui
+                    .selectable_label(!self.sort.descending, "Ascending")
+                    .clicked()
+                {
+                    picked = Some(Sort {
+                        key: self.sort.key,
+                        descending: false,
+                    });
+                    ui.close();
+                }
+                if ui
+                    .selectable_label(self.sort.descending, "Descending")
+                    .clicked()
+                {
+                    picked = Some(Sort {
+                        key: self.sort.key,
+                        descending: true,
+                    });
+                    ui.close();
+                }
+                picked
+            },
+        )
+        .flatten();
+        if let Some(sort) = picked {
+            self.sort = sort;
+            self.submit_search();
+        }
+    }
+
+    /// Removes the generated filter terms that start with one of `prefixes`.
+    fn remove_query_prefix(&mut self, prefixes: &[&str]) {
+        let kept: Vec<&str> = self
+            .query
+            .split_whitespace()
+            .filter(|term| {
+                let lower = term.to_ascii_lowercase();
+                !prefixes.iter().any(|prefix| lower.starts_with(prefix))
+            })
+            .collect();
+        self.query = kept.join(" ");
     }
 
     fn choose_theme(&mut self, ctx: &egui::Context, mode: ThemeMode) {
@@ -1529,58 +3162,220 @@ impl HDesktopSearchApp {
 
     fn search_bar(&mut self, ui: &mut egui::Ui) {
         ui.add_space(6.0);
-        let row = egui::vec2(ui.available_width(), 30.0);
-        ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
-            let toggle = |ui: &mut egui::Ui, on: &mut bool, label: &str, tip: &str| {
-                if ui.selectable_label(*on, RichText::new(label).monospace()).on_hover_text(tip).clicked() {
-                    *on = !*on;
-                    true
-                } else {
-                    false
-                }
-            };
-            let mut changed = false;
-            changed |= toggle(ui, &mut self.options.regex, ".*", "Regular expression");
-            changed |= toggle(ui, &mut self.options.match_path, "\\", "Match full path");
-            changed |= toggle(ui, &mut self.options.match_case, "Aa", "Match case");
-
-            let resp = ui.add_sized(
-                [ui.available_width(), 28.0],
+        // The name search, with its matching options at the right end of the box.
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("⌕").size(18.0).color(theme::accent()));
+            let toggles = 100.0;
+            let width = (ui.available_width() - toggles).max(120.0);
+            let response = ui.add_sized(
+                [width, 28.0],
                 egui::TextEdit::singleline(&mut self.query)
                     .id(egui::Id::unique(SEARCH_BOX_ID))
-                    .hint_text("Search everything…   e.g.  report ext:pdf   *.rs   size:>100mb   dm:today   folder:src")
+                    .hint_text(
+                        "Search everything…   e.g.  report ext:pdf   *.rs   size:>100mb   dm:today   folder:src",
+                    )
                     .font(egui::TextStyle::Body)
                     .align(egui::Align2::LEFT_CENTER),
             );
             if self.focus_search {
-                resp.request_focus();
+                response.request_focus();
                 self.focus_search = false;
             }
-            if resp.changed() {
-                changed = true;
-            }
+            let mut changed = response.changed();
+            let mut toggle = |on: &mut bool, label: &str, tip: &str| {
+                let response = ui
+                    .selectable_label(*on, RichText::new(label).monospace())
+                    .on_hover_text(tip);
+                if response.clicked() {
+                    *on = !*on;
+                    changed = true;
+                }
+            };
+            toggle(&mut self.options.regex, ".*", "Regular expression");
+            toggle(&mut self.options.match_path, "\\", "Match full path");
+            toggle(&mut self.options.match_case, "Aa", "Match case");
             if changed {
-                self.submit_search();
+                self.options_changed();
             }
         });
-        if let Some(err) = &self.search_error {
-            ui.colored_label(ui.visuals().error_fg_color, format!("⚠ {err}"));
+        // Content search: reads the files of the results above.
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("🗋").size(15.0).color(theme::muted()));
+            let width = (ui.available_width() - 300.0).max(140.0);
+            let response = ui.add_sized(
+                [width, 26.0],
+                egui::TextEdit::singleline(&mut self.content_query)
+                    .id(egui::Id::unique(CONTENT_BOX_ID))
+                    .hint_text("Search for file content")
+                    .font(egui::TextStyle::Body)
+                    .align(egui::Align2::LEFT_CENTER),
+            );
+            if self.focus_content {
+                response.request_focus();
+                self.focus_content = false;
+            }
+            if response.changed() {
+                if self.content_query.trim().is_empty() {
+                    self.content.clear();
+                    self.content_due = None;
+                } else {
+                    self.show_preview = true;
+                    self.right_tab = RightTab::Content;
+                    self.schedule_content();
+                }
+            }
+            if self.content.running {
+                ui.spinner();
+                ui.weak(format!(
+                    "{} of {} files",
+                    group_digits(self.content.scanned),
+                    group_digits(self.content.total)
+                ));
+            } else if !self.content.query.is_empty() {
+                ui.weak(format!(
+                    "{} files · {} lines",
+                    group_digits(self.content.matched_files),
+                    group_digits(self.content.matched_lines)
+                ));
+            } else {
+                ui.weak(format!("in {} results", group_digits(self.hits.len())));
+            }
+        });
+        if let Some(err) = &self.content.error {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                format!("⚠ Content search: {err}"),
+            );
         }
+        // What the results are filtered to, like the reference's filter chips.
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Filters:").color(theme::muted()));
+            self.filter_chips(ui);
+        });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Search in:").color(theme::muted()));
+            ui.add_enabled_ui(false, |ui| {
+                let mut suggested = true;
+                ui.checkbox(&mut suggested, "Suggested paths")
+                    .on_disabled_hover_text(
+                        "The search always covers every indexed drive and folder; manage them in Settings.",
+                    );
+            });
+            if ui
+                .button("＋ Add search path")
+                .on_hover_text("Index another folder")
+                .clicked()
+            {
+                self.add_folder = Some(TextDialog::new(
+                    "Add directory",
+                    "Folder to index (with everything inside it):",
+                    r"C:\Users\me\Documents\projects",
+                    "",
+                ));
+            }
+            if let Some(err) = &self.search_error {
+                ui.colored_label(ui.visuals().error_fg_color, format!("⚠ {err}"));
+            }
+        });
         ui.add_space(4.0);
+    }
+
+    fn options_changed(&mut self) {
+        self.content_options.match_case = self.options.match_case;
+        self.content_options.regex = self.options.regex;
+        self.submit_search();
+        if !self.content_query.trim().is_empty() {
+            self.schedule_content();
+        }
+    }
+
+    /// The removable chips under the search boxes.
+    fn filter_chips(&mut self, ui: &mut egui::Ui) {
+        let mut remove_files = false;
+        let mut remove_folders = false;
+        let mut removed_types: Vec<String> = Vec::new();
+        if self.include_files {
+            remove_files = chip(ui, "Files");
+        } else if self.include_folders && self.type_filters.is_empty() {
+            ui.weak("folders only");
+        }
+        if self.include_folders {
+            remove_folders = chip(ui, "Folders");
+        }
+        for ext in &self.type_filters {
+            if chip(ui, &ext.to_uppercase()) {
+                removed_types.push(ext.clone());
+            }
+        }
+        if self.type_filters.is_empty()
+            && ui
+                .button("＋ type")
+                .on_hover_text("Add a file-type filter")
+                .clicked()
+        {
+            self.file_types = Some(FileTypesDialog::new(&self.type_filters));
+        }
+        let mut changed = false;
+        if remove_files {
+            self.include_files = false;
+            if !self.include_folders {
+                self.include_folders = true;
+            }
+            changed = true;
+        }
+        if remove_folders {
+            self.include_folders = false;
+            if !self.include_files {
+                self.include_files = true;
+            }
+            changed = true;
+        }
+        if !removed_types.is_empty() {
+            self.type_filters.retain(|ext| !removed_types.contains(ext));
+            changed = true;
+        }
+        if changed {
+            self.submit_search();
+        }
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.horizontal(|ui| {
-            let total = self.shown.total_entries();
-            let count = group_digits(self.hits.len());
-            let text = if self.query.trim().is_empty() {
-                format!("{count} objects")
+            let count = self.hits.len();
+            let unfiltered = self.query.trim().is_empty()
+                && self.type_filters.is_empty()
+                && self.include_files
+                && self.include_folders;
+            let mut text = if unfiltered {
+                format!("{} objects", group_digits(count))
             } else {
-                format!("{count} of {} objects", group_digits(total))
+                format!(
+                    "{} file{} found",
+                    group_digits(count),
+                    if count == 1 { "" } else { "s" }
+                )
             };
+            if let Some(bytes) = self.shown_bytes
+                && count > 0
+            {
+                text.push_str(&format!(" ({})", format_size(bytes)));
+            }
+            if !unfiltered {
+                text.push_str(&format!(
+                    " of {} objects",
+                    group_digits(self.shown.total_entries())
+                ));
+            }
+            if self.selected_count > 1 {
+                text.push_str(&format!(
+                    " · {} selected",
+                    group_digits(self.selected_count)
+                ));
+            }
             ui.label(RichText::new(text).strong());
             if self.searching {
                 ui.spinner();
+                ui.weak("Searching…");
             } else if !self.hits.is_empty() || !self.query.is_empty() {
                 ui.weak(format!("{:.0} ms", self.search_time.as_secs_f64() * 1000.0));
             }
@@ -1628,10 +3423,10 @@ impl HDesktopSearchApp {
                     "Choose a drive or add a folder in Settings.",
                     Some("Open settings"),
                 )
-            } else if !self.query.trim().is_empty() {
+            } else if !self.query.trim().is_empty() || !self.type_filters.is_empty() {
                 (
                     "No matches",
-                    "Try a shorter term, or clear the search.",
+                    "Try a shorter term, another file type, or clear the search.",
                     Some("Clear search"),
                 )
             } else {
@@ -1686,12 +3481,15 @@ impl HDesktopSearchApp {
             return;
         }
 
+        let columns = self.columns.visible();
         let row_height = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
         self.visible_rows = ((ui.available_height() - 24.0) / row_height).max(1.0) as usize;
-        let mut clicked: Option<usize> = None;
-        let mut double_clicked = false;
+        let mut clicked: Option<(usize, Modifiers)> = None;
+        let mut double_clicked: Option<usize> = None;
         let mut menu_action: Option<(usize, RowAction)> = None;
         let mut header_click: Option<SortKey> = None;
+        // Read once, so a click anywhere in the row sees the same modifiers.
+        let modifiers = ui.input(|i| i.modifiers);
 
         let weak = ui.visuals().weak_text_color();
         let mut table = TableBuilder::new(ui)
@@ -1699,11 +3497,16 @@ impl HDesktopSearchApp {
             .resizable(true)
             .sense(egui::Sense::click())
             .cell_layout(Layout::left_to_right(Align::Center))
-            .column(Column::initial(280.0).at_least(80.0).clip(true))
-            .column(Column::initial(420.0).at_least(80.0).clip(true))
-            .column(Column::initial(90.0).at_least(60.0))
-            .column(Column::remainder().at_least(120.0))
             .min_scrolled_height(0.0);
+        for (position, kind) in columns.iter().enumerate() {
+            let (width, least) = kind.width();
+            let column = if position + 1 == columns.len() {
+                Column::remainder().at_least(least)
+            } else {
+                Column::initial(width).at_least(least).clip(true)
+            };
+            table = table.column(column);
+        }
         if self.scroll_to_selected {
             if let Some(row) = self.selected_row {
                 table = table.scroll_to_row(row, None);
@@ -1714,28 +3517,27 @@ impl HDesktopSearchApp {
         let sort = self.sort;
         table
             .header(24.0, |mut header| {
-                for (key, title) in [
-                    (SortKey::Name, "Name"),
-                    (SortKey::Path, "Path"),
-                    (SortKey::Size, "Size"),
-                    (SortKey::Modified, "Date Modified"),
-                ] {
+                for kind in &columns {
                     header.col(|ui| {
-                        let arrow = match (sort.key == key, sort.descending) {
-                            (true, false) => " ⏶",
-                            (true, true) => " ⏷",
+                        let arrow = match kind.sort_key() {
+                            Some(key) if sort.key == key && sort.descending => " ⏷",
+                            Some(key) if sort.key == key => " ⏶",
                             _ => "",
                         };
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(format!("{title}{arrow}")).strong(),
-                                )
-                                .frame(false),
-                            )
-                            .clicked()
-                        {
-                            header_click = Some(key);
+                        let text = RichText::new(format!("{}{arrow}", kind.label())).strong();
+                        match kind.sort_key() {
+                            Some(key) => {
+                                if ui
+                                    .add(egui::Button::new(text).frame(false))
+                                    .on_hover_text("Sort by this column")
+                                    .clicked()
+                                {
+                                    header_click = Some(key);
+                                }
+                            }
+                            None => {
+                                ui.label(text);
+                            }
                         }
                     });
                 }
@@ -1746,45 +3548,83 @@ impl HDesktopSearchApp {
                     let hit = self.hits[i];
                     let v = self.shown.volume(hit.vol);
                     let e = *v.entry(hit.idx);
-                    row.set_selected(self.selected_row == Some(i));
+                    row.set_selected(self.is_selected(i));
                     let dim = e.attrs & (ATTR_HIDDEN | ATTR_SYSTEM) != 0;
+                    let name = v.name(hit.idx);
 
-                    row.col(|ui| {
-                        let icon = if e.is_dir() { "🗀" } else { "🗋" };
-                        let mut text = RichText::new(format!("{icon} {}", v.name(hit.idx)));
-                        if dim {
-                            text = text.color(weak);
-                        }
-                        ui.add(egui::Label::new(text).truncate().selectable(false));
-                    });
-                    row.col(|ui| {
-                        ui.add(
-                            egui::Label::new(RichText::new(v.parent_path(hit.idx)).color(weak))
-                                .truncate()
-                                .selectable(false),
-                        );
-                    });
-                    row.col(|ui| {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.add(egui::Label::new(format_size(e.size)).selectable(false));
+                    for kind in &columns {
+                        row.col(|ui| match kind {
+                            ColumnKind::Name => {
+                                let icon = if e.is_dir() { "🗀" } else { "🗋" };
+                                let mut text = RichText::new(format!("{icon} {name}"));
+                                if dim {
+                                    text = text.color(weak);
+                                }
+                                ui.add(egui::Label::new(text).truncate().selectable(false));
+                            }
+                            ColumnKind::Folder => {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(v.parent_path(hit.idx)).color(weak),
+                                    )
+                                    .truncate()
+                                    .selectable(false),
+                                );
+                            }
+                            ColumnKind::Size => {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.add(
+                                        egui::Label::new(size_text(e.size, self.auto_unit))
+                                            .selectable(false),
+                                    );
+                                });
+                            }
+                            ColumnKind::Modified => {
+                                ui.add(
+                                    egui::Label::new(time_text(
+                                        e.mtime,
+                                        self.tz_offset,
+                                        self.time_format,
+                                    ))
+                                    .selectable(false),
+                                );
+                            }
+                            ColumnKind::Extension => {
+                                let extension = if e.is_dir() {
+                                    "—".to_string()
+                                } else {
+                                    match name.rsplit_once('.') {
+                                        Some((stem, ext))
+                                            if !stem.is_empty() && !ext.is_empty() =>
+                                        {
+                                            ext.to_lowercase()
+                                        }
+                                        _ => "—".to_string(),
+                                    }
+                                };
+                                ui.add(egui::Label::new(extension).selectable(false));
+                            }
+                            ColumnKind::Attributes => {
+                                ui.add(
+                                    egui::Label::new(attributes_text(e.attrs)).selectable(false),
+                                );
+                            }
+                            ColumnKind::Kind => {
+                                ui.add(
+                                    egui::Label::new(kind_text(name, e.is_dir())).selectable(false),
+                                );
+                            }
                         });
-                    });
-                    row.col(|ui| {
-                        ui.add(
-                            egui::Label::new(format_filetime(e.mtime, self.tz_offset))
-                                .selectable(false),
-                        );
-                    });
+                    }
 
-                    let resp = row.response();
-                    if resp.clicked() || resp.secondary_clicked() {
-                        clicked = Some(i);
+                    let response = row.response();
+                    if response.clicked() || response.secondary_clicked() {
+                        clicked = Some((i, modifiers));
                     }
-                    if resp.double_clicked() {
-                        clicked = Some(i);
-                        double_clicked = true;
+                    if response.double_clicked() {
+                        double_clicked = Some(i);
                     }
-                    resp.context_menu(|ui| {
+                    response.context_menu(|ui| {
                         let items = [
                             ("Open", RowAction::Open),
                             ("Show in folder", RowAction::Reveal),
@@ -1793,6 +3633,8 @@ impl HDesktopSearchApp {
                             ("Copy full path", RowAction::CopyPath),
                             ("Copy name", RowAction::CopyName),
                             ("Properties", RowAction::Properties),
+                            ("Bulk rename…", RowAction::Rename),
+                            ("Delete", RowAction::Delete),
                             ("Exclude folder from index", RowAction::ExcludeFolder),
                         ];
                         for (label, act) in items {
@@ -1826,18 +3668,310 @@ impl HDesktopSearchApp {
             };
             self.submit_search();
         }
-        if let Some(row) = clicked {
-            self.request_select(row);
+        if let Some((row, modifiers)) = clicked {
+            if modifiers.command {
+                self.toggle_row(row);
+            } else if modifiers.shift {
+                self.select_range(row);
+            } else {
+                self.request_select(row);
+            }
             self.scroll_to_selected = false;
         }
-        if double_clicked && self.selected_row == clicked {
-            self.run_action(RowAction::Open, ctx);
+        if let Some(row) = double_clicked {
+            if self.selected_row != Some(row) {
+                self.request_select(row);
+            }
+            if self.selected_row == Some(row) && self.selected_count > 0 {
+                self.run_action(RowAction::Open, ctx);
+            }
         }
         if let Some((row, act)) = menu_action {
-            self.request_select(row);
-            if self.selected_row == Some(row) {
+            if !self.is_selected(row) {
+                self.request_select(row);
+            }
+            if self.is_selected(row) {
                 self.run_action(act, ctx);
             }
+        }
+    }
+
+    /// Whether one of the ribbon's dialogs is on screen.
+    fn any_dialog_open(&self) -> bool {
+        self.file_types.is_some()
+            || self.export_dialog.is_some()
+            || self.add_folder.is_some()
+            || self.delete_dialog.is_some()
+            || self.rename_dialog.is_some()
+            || self.content_settings.is_some()
+            || self.save_search.is_some()
+    }
+
+    fn close_dialogs(&mut self) {
+        self.file_types = None;
+        self.export_dialog = None;
+        self.add_folder = None;
+        self.delete_dialog = None;
+        self.rename_dialog = None;
+        self.content_settings = None;
+        self.save_search = None;
+    }
+
+    fn show_dialogs(&mut self, ctx: &egui::Context) {
+        if let Some(mut dialog) = self.file_types.take() {
+            match dialog.show(ctx) {
+                Outcome::Open => self.file_types = Some(dialog),
+                Outcome::Applied(types) => {
+                    let count = types.len();
+                    self.type_filters = types;
+                    self.submit_search();
+                    self.set_status(if count == 0 {
+                        "Showing every file type".to_string()
+                    } else {
+                        format!("Showing {count} file type(s)")
+                    });
+                }
+                Outcome::Cancelled => {}
+            }
+        }
+        if let Some(mut dialog) = self.export_dialog.take() {
+            match dialog.show(ctx) {
+                Outcome::Open => self.export_dialog = Some(dialog),
+                Outcome::Applied(path) => {
+                    self.export_results(PathBuf::from(path), false, ctx);
+                }
+                Outcome::Cancelled => {}
+            }
+        }
+        if let Some(mut dialog) = self.add_folder.take() {
+            match dialog.show(ctx) {
+                Outcome::Open => self.add_folder = Some(dialog),
+                Outcome::Applied(path) => {
+                    let path = PathBuf::from(path);
+                    if path.is_dir() {
+                        let mut folders = self.extra_folders.clone();
+                        folders.push(path);
+                        self.set_extra_folders(folders);
+                    } else {
+                        self.set_status(format!("Not a folder: {}", path.display()));
+                    }
+                }
+                Outcome::Cancelled => {}
+            }
+        }
+        if let Some(mut dialog) = self.delete_dialog.take() {
+            match dialog.show(ctx) {
+                Outcome::Open => self.delete_dialog = Some(dialog),
+                Outcome::Applied(()) => {
+                    let paths = std::mem::take(&mut dialog.paths);
+                    self.delete_paths(paths, ctx);
+                }
+                Outcome::Cancelled => {}
+            }
+        }
+        if let Some(mut dialog) = self.rename_dialog.take() {
+            match dialog.show(ctx) {
+                Outcome::Open => self.rename_dialog = Some(dialog),
+                Outcome::Applied(plan) => self.apply_rename(plan, ctx),
+                Outcome::Cancelled => {}
+            }
+        }
+        if let Some(mut dialog) = self.content_settings.take() {
+            match dialog.show(ctx) {
+                Outcome::Open => self.content_settings = Some(dialog),
+                Outcome::Applied((megabytes, matches)) => {
+                    self.content_options.max_file_bytes = megabytes.clamp(1, 64) * 1024 * 1024;
+                    self.content_options.max_matches = matches.clamp(1, 50);
+                    self.set_status(format!(
+                        "Content search reads files up to {megabytes} MB, {matches} matches each"
+                    ));
+                    if !self.content_query.trim().is_empty() {
+                        self.start_content_search();
+                    }
+                }
+                Outcome::Cancelled => {}
+            }
+        }
+        if let Some(mut dialog) = self.save_search.take() {
+            match dialog.show(ctx) {
+                Outcome::Open => self.save_search = Some(dialog),
+                Outcome::Applied(name) => self.saved_search(&name),
+                Outcome::Cancelled => {}
+            }
+        }
+    }
+
+    /// The right pane: the file preview or the content-search matches.
+    fn right_pane(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if ui
+                .selectable_label(self.right_tab == RightTab::Preview, "Preview")
+                .on_hover_text("The selected file (F2)")
+                .clicked()
+            {
+                self.right_tab = RightTab::Preview;
+                self.load_preview();
+            }
+            let content_label = if self.content.query.is_empty() {
+                "Content".to_string()
+            } else {
+                format!("Content ({})", group_digits(self.content.files.len()))
+            };
+            if ui
+                .selectable_label(self.right_tab == RightTab::Content, content_label)
+                .on_hover_text("Files whose text matches the content search")
+                .clicked()
+            {
+                self.right_tab = RightTab::Content;
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.right_tab == RightTab::Content
+                    && ui
+                        .small_button("Limits…")
+                        .on_hover_text("How much content search reads")
+                        .clicked()
+                {
+                    self.content_settings = Some(ContentSettingsDialog::new(
+                        self.content_options.max_file_bytes / (1024 * 1024),
+                        self.content_options.max_matches,
+                    ));
+                }
+            });
+        });
+        ui.separator();
+        match self.right_tab {
+            RightTab::Preview => self.preview_panel(ui, ctx),
+            RightTab::Content => self.content_panel(ui, ctx),
+        }
+    }
+
+    /// The content-search matches, with the matching text highlighted.
+    fn content_panel(&mut self, ui: &mut egui::Ui, _ctx: &egui::Context) {
+        ui.add_space(4.0);
+        if self.content_query.trim().is_empty() {
+            ui.vertical_centered(|ui| {
+                ui.add_space((ui.available_height() * 0.28).max(24.0));
+                ui.label(RichText::new("Search inside files").heading());
+                ui.label(
+                    RichText::new(
+                        "Type in “Search for file content”. The files of the current results are \
+                         read, and every matching line is shown here.",
+                    )
+                    .color(theme::muted()),
+                );
+                ui.add_space(8.0);
+                if ui.button("Start a content search").clicked() {
+                    self.focus_content = true;
+                }
+            });
+            return;
+        }
+        if let Some(error) = &self.content.error {
+            ui.colored_label(theme::error(), format!("⚠ {error}"));
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(format!("“{}”", self.content.query));
+            ui.weak(format!(
+                "· {} files, {} lines",
+                group_digits(self.content.matched_files),
+                group_digits(self.content.matched_lines)
+            ));
+        });
+        if self.content.running {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.weak(format!(
+                    "Reading {} of {} files…",
+                    group_digits(self.content.scanned),
+                    group_digits(self.content.total)
+                ));
+            });
+            let ratio = if self.content.total == 0 {
+                0.0
+            } else {
+                self.content.scanned as f32 / self.content.total as f32
+            };
+            ui.add(egui::ProgressBar::new(ratio).desired_height(4.0));
+        } else if let Some(elapsed) = self.content.elapsed {
+            let mut text = format!(
+                "Read {} files in {:.1} s",
+                group_digits(self.content.scanned),
+                elapsed.as_secs_f64()
+            );
+            if self.content.files_truncated() {
+                text.push_str(&format!(
+                    " (the first {} results)",
+                    group_digits(FILE_LIMIT)
+                ));
+            }
+            ui.weak(text);
+        }
+        ui.add_space(4.0);
+        if self.content.files.is_empty() {
+            if !self.content.running {
+                ui.weak("No file content matches.");
+            }
+            return;
+        }
+        let mut select = None;
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .id_salt("content_matches")
+            .show(ui, |ui| {
+                for (index, file) in self.content.files.iter().enumerate() {
+                    if index >= 300 {
+                        break;
+                    }
+                    let display = display_path(&file.path);
+                    let name = file
+                        .path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| display.clone());
+                    let selected = self
+                        .selected_path
+                        .as_ref()
+                        .is_some_and(|(_, path)| path == &display);
+                    if ui
+                        .selectable_label(selected, RichText::new(format!("🗋 {name}")).strong())
+                        .on_hover_text(&display)
+                        .clicked()
+                    {
+                        select = Some(file.path.clone());
+                    }
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(folder_of(&display))
+                                .small()
+                                .color(theme::muted()),
+                        )
+                        .truncate(),
+                    );
+                    for m in &file.matches {
+                        ui.horizontal(|ui| {
+                            ui.add_sized(
+                                [34.0, 16.0],
+                                egui::Label::new(
+                                    RichText::new(m.line.to_string())
+                                        .small()
+                                        .monospace()
+                                        .color(theme::faint()),
+                                ),
+                            );
+                            highlighted_snippet(ui, &m.snippet, m.start, m.len);
+                        });
+                    }
+                    ui.separator();
+                }
+                let remaining = self.content.files.len().saturating_sub(300);
+                if remaining > 0 {
+                    ui.weak(format!("… and {remaining} more files"));
+                }
+            });
+        if let Some(path) = select {
+            self.select_path(&path);
         }
     }
 
@@ -2363,8 +4497,10 @@ impl HDesktopSearchApp {
                         ("F4", "edit in the preview pane"),
                         ("Ctrl+S", "save the file being edited"),
                         ("Ctrl+E", "open in the external editor"),
-                        ("Ctrl+Shift+C", "copy full path"),
-                        ("Ctrl+F / Esc", "focus the search box / clear it"),
+                        ("Ctrl+Shift+C", "copy the full path of the selection"),
+                        ("Ctrl+A", "select every result"),
+                        ("Del", "delete the selected items (asks first)"),
+                        ("Ctrl+F / Esc", "focus the name search / close or clear"),
                         ("Tab", "switch between the search box and the results"),
                         ("F2", "toggle the preview pane"),
                         ("F5", "Re-index everything"),
@@ -2431,10 +4567,21 @@ impl HDesktopSearchApp {
                         (
                             "Search",
                             &[
-                                ("Ctrl+F", "Focus the search box"),
-                                ("Esc", "Clear the query or close a dialog"),
+                                ("Ctrl+F", "Focus the name search"),
+                                (
+                                    "Esc",
+                                    "Close a dialog; clear content search, then the name search",
+                                ),
                                 ("Tab", "Move between search and results"),
                                 ("Ctrl+,", "Open settings"),
+                            ],
+                        ),
+                        (
+                            "Content search",
+                            &[
+                                ("Type", "Search inside the files of the results"),
+                                ("Esc", "Clear the content search"),
+                                ("Click", "Select the matching file in the results"),
                             ],
                         ),
                         (
@@ -2443,10 +4590,14 @@ impl HDesktopSearchApp {
                                 ("Up Down", "Move the selection"),
                                 ("PgUp PgDn", "Move a page"),
                                 ("Ctrl+Home End", "First or last result"),
+                                ("Ctrl+A", "Select every result"),
+                                ("Ctrl+click", "Add or remove one row"),
+                                ("Shift+click", "Select a range"),
                                 ("Enter", "Open"),
                                 ("Ctrl+Enter", "Show in folder"),
                                 ("Alt+Enter", "Properties"),
-                                ("Ctrl+Shift+C", "Copy the full path"),
+                                ("Ctrl+Shift+C", "Copy the full path of the selection"),
+                                ("Delete", "Delete the selected items (asks first)"),
                             ],
                         ),
                         (
@@ -2530,6 +4681,186 @@ fn keycap(ui: &mut egui::Ui, text: &str) {
                     .color(theme::text()),
             );
         });
+}
+
+/// Generated date filters offered by the ribbon.
+const DATE_TERMS: &[(&str, &str)] = &[
+    ("Modified today", "dm:today"),
+    ("Modified in the last 7 days", "dm:7d"),
+    ("Modified in the last 30 days", "dm:30d"),
+    ("Modified in the last year", "dm:1y"),
+];
+
+/// Generated size filters offered by the ribbon.
+const SIZE_TERMS: &[(&str, &str)] = &[
+    ("Empty files", "size:empty"),
+    ("Smaller than 1 MB", "size:<1mb"),
+    ("Larger than 10 MB", "size:>10mb"),
+    ("Larger than 100 MB", "size:>100mb"),
+    ("Larger than 1 GB", "size:>1gb"),
+];
+
+fn sort_label(key: SortKey) -> &'static str {
+    match key {
+        SortKey::Name => "Name",
+        SortKey::Path => "Folder path",
+        SortKey::Size => "Size",
+        SortKey::Modified => "Last modified",
+    }
+}
+
+/// The query sent to the search engine: the typed text plus the filter chips.
+fn compose_query(
+    query: &str,
+    types: &[String],
+    include_files: bool,
+    include_folders: bool,
+) -> String {
+    let mut text = query.trim().to_string();
+    if !types.is_empty() {
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text.push_str("ext:");
+        text.push_str(&types.join(";"));
+    }
+    match (include_files, include_folders) {
+        (true, true) => {}
+        (true, false) => text.push_str(" file:"),
+        (false, true) => text.push_str(" folder:"),
+        // Nothing is neither a file nor a folder: say so rather than ignoring the filters.
+        (false, false) => text.push_str(" file: !file:"),
+    }
+    text
+}
+
+/// A path for display: the verbatim prefix the file-system calls need is not shown.
+fn display_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    text.strip_prefix(r"\\?\").unwrap_or(&text).to_string()
+}
+
+/// The folder part of a displayed path.
+fn folder_of(path: &str) -> String {
+    path.rsplit_once(crate::util::SEP)
+        .map_or_else(String::new, |(folder, _)| folder.to_string())
+}
+
+/// A removable filter chip; returns whether its × was clicked.
+fn chip(ui: &mut egui::Ui, label: &str) -> bool {
+    let mut remove = false;
+    egui::Frame::new()
+        .fill(theme::accent_dim())
+        .corner_radius(egui::CornerRadius::same(9))
+        .inner_margin(egui::Margin::symmetric(8, 2))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.label(RichText::new(label).size(11.0).color(theme::text()));
+                if ui
+                    .add(egui::Button::new(RichText::new("✕").size(9.0)).frame(false))
+                    .on_hover_text("Remove this filter")
+                    .clicked()
+                {
+                    remove = true;
+                }
+            });
+        });
+    remove
+}
+
+/// A size for the results table: either the automatic unit or the exact byte count.
+fn size_text(bytes: u64, automatic: bool) -> String {
+    if automatic {
+        format_size(bytes)
+    } else {
+        format!("{} bytes", group_digits(bytes as usize))
+    }
+}
+
+/// A date for the results table in the format chosen in the View tab.
+fn time_text(ft: i64, offset: i64, format: TimeFormat) -> String {
+    match format {
+        TimeFormat::DateTime => format_filetime(ft, offset),
+        TimeFormat::DateOnly => {
+            let text = format_filetime(ft, offset);
+            text.get(..10).unwrap_or(&text).to_string()
+        }
+        TimeFormat::Relative => relative_time(ft, now_filetime()),
+    }
+}
+
+/// "3 min ago" and friends; the index only keeps the last write time, so this is approximate.
+fn relative_time(ft: i64, now: i64) -> String {
+    if ft <= 0 {
+        return String::new();
+    }
+    let seconds = (now - ft).max(0) / TICKS_PER_SEC;
+    match seconds {
+        0..=59 => "just now".to_string(),
+        s if s < 3600 => format!("{} min ago", s / 60),
+        s if s < 86_400 => format!("{} h ago", s / 3600),
+        s if s < 30 * 86_400 => format!("{} d ago", s / 86_400),
+        s if s < 365 * 86_400 => format!("{} mo ago", s / (30 * 86_400)),
+        s => format!("{} y ago", s / (365 * 86_400)),
+    }
+}
+
+fn attributes_text(attrs: u32) -> String {
+    let mut parts = Vec::new();
+    if attrs & ATTR_HIDDEN != 0 {
+        parts.push("Hidden");
+    }
+    if attrs & ATTR_SYSTEM != 0 {
+        parts.push("System");
+    }
+    if attrs & crate::index::ATTR_REPARSE_POINT != 0 {
+        parts.push("Link");
+    }
+    if parts.is_empty() {
+        "—".to_string()
+    } else {
+        parts.join(", ")
+    }
+}
+
+/// The type shown in the "Type" column: "File folder" or "<EXT> File".
+fn kind_text(name: &str, is_dir: bool) -> String {
+    if is_dir {
+        return "File folder".to_string();
+    }
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() && ext.chars().count() <= 12 => {
+            format!("{} File", ext.to_uppercase())
+        }
+        _ => "File".to_string(),
+    }
+}
+
+/// Draws a matching line with the matched text highlighted.
+fn highlighted_snippet(ui: &mut egui::Ui, snippet: &str, start: usize, len: usize) {
+    let mut chars = snippet.chars();
+    let before: String = chars.by_ref().take(start).collect();
+    let hit: String = chars.by_ref().take(len).collect();
+    let after: String = chars.collect();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        if !before.is_empty() {
+            ui.label(RichText::new(before).monospace().color(theme::muted()));
+        }
+        if !hit.is_empty() {
+            ui.label(
+                RichText::new(hit)
+                    .monospace()
+                    .color(theme::text())
+                    .background_color(theme::accent_dim())
+                    .strong(),
+            );
+        }
+        if !after.is_empty() {
+            ui.label(RichText::new(after).monospace().color(theme::muted()));
+        }
+    });
 }
 
 fn show_content(ui: &mut egui::Ui, content: &mut Content) {
@@ -2738,6 +5069,12 @@ impl eframe::App for HDesktopSearchApp {
         self.poll_save(ctx);
         self.poll_helper_start();
         self.poll_shell(ctx);
+        self.poll_maintenance(ctx);
+        self.poll_content();
+        self.maybe_start_content();
+        if self.content.running {
+            ctx.request_repaint_after(Duration::from_millis(120));
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -2760,7 +5097,7 @@ impl eframe::App for HDesktopSearchApp {
                     .fill(theme::panel())
                     .inner_margin(egui::Margin::symmetric(10, 6)),
             )
-            .show(ui, |ui| self.menu_bar(ui, &ctx));
+            .show(ui, |ui| self.ribbon(ui, &ctx));
         egui::Panel::top("search")
             .frame(
                 egui::Frame::new()
@@ -2778,14 +5115,14 @@ impl eframe::App for HDesktopSearchApp {
         if self.show_preview {
             egui::Panel::right("preview")
                 .resizable(true)
-                .default_size(420.0)
-                .min_size(240.0)
+                .default_size(440.0)
+                .min_size(260.0)
                 .frame(
                     egui::Frame::new()
                         .fill(theme::bg())
                         .inner_margin(egui::Margin::symmetric(12, 8)),
                 )
-                .show(ui, |ui| self.preview_panel(ui, &ctx));
+                .show(ui, |ui| self.right_pane(ui, &ctx));
         }
         egui::CentralPanel::default().show(ui, |ui| self.results_table(ui, &ctx));
 
@@ -2795,6 +5132,7 @@ impl eframe::App for HDesktopSearchApp {
         self.unsaved_modal(&ctx);
         self.editor_confirm_modal(&ctx);
         self.close_notice_modal(&ctx);
+        self.show_dialogs(&ctx);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -2830,6 +5168,32 @@ impl eframe::App for HDesktopSearchApp {
         storage.set_string(
             KEY_CLOSE_NOTICE_SHOWN,
             if self.close_notice_shown { "1" } else { "0" }.into(),
+        );
+        storage.set_string(
+            KEY_CONTENT_MAX_MB,
+            (self.content_options.max_file_bytes / (1024 * 1024)).to_string(),
+        );
+        storage.set_string(
+            KEY_CONTENT_MATCHES,
+            self.content_options.max_matches.to_string(),
+        );
+        storage.set_string(KEY_COLUMNS, self.columns.encode());
+        let mut kinds = String::new();
+        if self.include_files {
+            kinds.push('f');
+        }
+        if self.include_folders {
+            kinds.push('d');
+        }
+        storage.set_string(KEY_KINDS, kinds);
+        storage.set_string(KEY_TYPES, self.type_filters.join(","));
+        storage.set_string(KEY_RIBBON_TAB, self.tab.label().into());
+        storage.set_string(KEY_RIGHT_TAB, self.right_tab.key().into());
+        storage.set_string(KEY_AUTO_UNIT, if self.auto_unit { "1" } else { "0" }.into());
+        storage.set_string(KEY_TIME_FORMAT, self.time_format.key().into());
+        storage.set_string(
+            KEY_SAVED_SEARCHES,
+            dialogs::encode_saved(&self.saved_searches),
         );
     }
 
@@ -3087,5 +5451,76 @@ mod tests {
         // None of them can collide with the drive letters `fixed_drives` returns.
         assert!(units.iter().all(|d| !d.letter.is_ascii()));
         assert!(units.iter().all(|d| d.root.is_some() && !d.is_ntfs()));
+    }
+
+    #[test]
+    fn columns_round_trip_and_never_vanish() {
+        let default = Columns::default();
+        assert!(default.shows(ColumnKind::Name));
+        assert!(default.shows(ColumnKind::Folder));
+        assert!(!default.shows(ColumnKind::Kind));
+        assert_eq!(Columns::decode(&default.encode()), default);
+        assert_eq!(Columns::decode(""), default);
+
+        let mut columns = default;
+        columns.set(ColumnKind::Extension, true);
+        columns.set(ColumnKind::Name, false);
+        assert_eq!(Columns::decode(&columns.encode()), columns);
+
+        let empty = Columns(0);
+        assert_eq!(empty.visible(), vec![ColumnKind::Name]);
+    }
+
+    #[test]
+    fn sizes_and_dates_follow_the_view_options() {
+        assert_eq!(size_text(1500, true), "1.5 KB");
+        assert_eq!(size_text(1500, false), "1,500 bytes");
+        // 2026-12-14 09:30 local, in FILETIME ticks (1601-based).
+        let ft = 0;
+        assert_eq!(time_text(ft, 0, TimeFormat::DateTime), "");
+        assert_eq!(time_text(ft, 0, TimeFormat::DateOnly), "");
+        assert_eq!(relative_time(ft, 0), "");
+        let now = 132_000_000_000_000_000i64;
+        assert_eq!(relative_time(now - 30 * TICKS_PER_SEC, now), "just now");
+        assert_eq!(relative_time(now - 300 * TICKS_PER_SEC, now), "5 min ago");
+        assert!(relative_time(now - 3 * 86_400 * TICKS_PER_SEC, now).ends_with("d ago"));
+    }
+
+    #[test]
+    fn the_type_and_attribute_columns_read_like_windows() {
+        assert_eq!(kind_text("report.PDF", false), "PDF File");
+        assert_eq!(kind_text("README", false), "File");
+        assert_eq!(kind_text("folder", true), "File folder");
+        assert_eq!(attributes_text(0), "—");
+        assert_eq!(attributes_text(ATTR_HIDDEN | ATTR_SYSTEM), "Hidden, System");
+    }
+
+    #[test]
+    fn filters_become_query_terms() {
+        let pdfs = vec!["pdf".to_string(), "txt".to_string()];
+        assert_eq!(compose_query("invoice", &[], true, true), "invoice");
+        assert_eq!(
+            compose_query("invoice", &pdfs, true, true),
+            "invoice ext:pdf;txt"
+        );
+        assert_eq!(compose_query("", &[], false, true), " folder:");
+        assert_eq!(compose_query("report", &[], true, false), "report file:");
+        assert_eq!(
+            compose_query("x", &[], false, false),
+            "x file: !file:",
+            "with both switches off nothing can match"
+        );
+        assert_eq!(compose_query("  spaced  ", &[], true, true), "spaced");
+        assert_eq!(sort_label(SortKey::Modified), "Last modified");
+    }
+
+    /// The header switches to its short labels well before the window's minimum width, so the
+    /// theme, keyboard map and Settings buttons always fit.
+    #[test]
+    fn the_header_shortens_its_labels_when_narrow() {
+        assert!(!header_compact(1200.0));
+        assert!(!header_compact(COMPACT_HEADER_WIDTH));
+        assert!(header_compact(COMPACT_HEADER_WIDTH - 1.0));
+        assert!(header_compact(640.0), "the minimum window width is compact");
     }
 }

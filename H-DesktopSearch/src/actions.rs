@@ -484,6 +484,55 @@ fn resolve_program_in(
     })
 }
 
+/// Starts a second copy of H-DesktopSearch. The flag keeps it from handing the start back to this
+/// instance and from registering the quick-search hotkey and tray icon a second time.
+pub fn new_instance() -> io::Result<()> {
+    let exe = std::env::current_exe()?;
+    Command::new(exe).arg("--new-instance").spawn().map(|_| ())
+}
+
+/// Starts H-DesktopSearch as administrator (one UAC prompt). The elevated copy skips the
+/// single-instance hand-off, so it really starts instead of showing this window.
+#[cfg(windows)]
+pub fn start_as_administrator() -> io::Result<()> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::UI::Shell::{
+        SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let exe = std::env::current_exe()?;
+    let verb = wide("runas");
+    let file = wide(&exe.to_string_lossy());
+    let parameters = wide("--elevated-restart");
+    // SAFETY: zero is a valid starting state for this plain Win32 struct.
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_NOCLOSEPROCESS;
+    info.lpVerb = verb.as_ptr();
+    info.lpFile = file.as_ptr();
+    info.lpParameters = parameters.as_ptr();
+    info.nShow = SW_SHOWNORMAL;
+    // SAFETY: `info` is writable, its size is set, and every pointer in it refers to a buffer that
+    // outlives the call.
+    if unsafe { ShellExecuteExW(&mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // The elevated copy runs on its own; this handle is not waited on.
+    if !info.hProcess.is_null() {
+        // SAFETY: the handle was returned by the call and is ours to close.
+        unsafe { CloseHandle(info.hProcess) };
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn start_as_administrator() -> io::Result<()> {
+    Err(io::Error::other(
+        "starting as administrator is only available on Windows",
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -711,7 +711,7 @@ fn catch_decoder_panic<T>(decode: impl FnOnce() -> Result<T, String>) -> Result<
 
 /// Offline, recall-on-open or recall-on-access files (cloud and HSM placeholders) would be
 /// downloaded by opening or reading them.
-fn is_cloud_placeholder(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_cloud_placeholder(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

@@ -8,6 +8,26 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Ribbon UI with **Home**, **Operations**, **View** and **Options** tabs (groups of large buttons,
+  a small File menu, dimmed **PRO** badges for features this build does not offer).
+- Content search: a **Search for file content** box reads the files of the current results on a
+  bounded, cancellable worker pool (UTF-8/UTF-16, binary and cloud-placeholder skipping, size and
+  per-file match limits) and shows matching files and lines with highlighted text in a new
+  right-pane **Content** tab.
+- Filters under the search boxes: Files/Folders chips and file-type chips, plus ribbon date and
+  size filters that write `dm:`/`size:` terms into the query.
+- Multi-selection (`Ctrl+click`, `Shift+click`, `Ctrl+A`, select none/invert) and Operations-tab
+  **Delete** (one confirmation, background deletion, re-index) and **Bulk rename** (name-only
+  find/replace with a checked, previewed plan).
+- **Export** as CSV and **Print list** as a printable HTML page, built from a snapshot on a worker
+  thread (up to 200,000 rows).
+- View options: visible columns (Name, Folder Path, Size, Last Modified, File Extension,
+  Attributes, Type), automatic size units or exact bytes, date-and-time/date-only/relative dates,
+  and window font size; all persisted.
+- Saved searches on the Home tab, and **Add search path** / **Add directory** for indexing another
+  folder.
+- **Options → Start as administrator** (Windows, relaunches elevated) and **File → New instance**
+  (a second copy that leaves the hotkey and tray icon to the first).
 - H-DesktopSearch: a Windows desktop app (egui) modelled on Everything, with one search box over
   every fixed drive.
 - App icon (an orange folder with a magnifying glass), embedded in the exe and shown in the window and taskbar.
@@ -29,8 +49,8 @@ All notable changes to this project are documented here. The format follows
   `VISUAL` or `EDITOR`, else Notepad) from the context menu, preview pane and keyboard shortcuts.
 - Ten theme presets (Dark, Light, PRemoteM, Secret Key, Greystone, Asphalt, Wine, Forest, Soil
   and High Contrast) with swatches in Settings, a top-bar picker and persistence between sessions.
-- A top bar with the application mark, File/Search/View/Help menus, a theme picker, Settings and
-  a Shortcuts button; the results and preview panes get dedicated empty states.
+- A top bar with the application mark, a theme picker, Settings and a Shortcuts button (now part of
+  the ribbon's tab strip); the results and preview panes get dedicated empty states.
 - A keyboard map window (`?` or `Ctrl+/`, also View > Keyboard map) that groups every shortcut,
   including the Windows quick-search bar keys.
 - `Ctrl+,` opens Settings.

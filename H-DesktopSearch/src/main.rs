@@ -3,6 +3,9 @@
 
 mod actions;
 mod app;
+mod content;
+mod dialogs;
+mod export;
 mod hotkey;
 mod index;
 mod indexer;
@@ -10,6 +13,8 @@ mod mft;
 mod mft_helper;
 mod preview;
 mod quick_bar;
+mod rename;
+mod ribbon;
 mod search;
 mod theme;
 mod util;
@@ -26,8 +31,11 @@ fn main() -> eframe::Result {
     }
 
     // Closing the window keeps H-DesktopSearch running in the notification area, so starting the same
-    // executable again means "show me the window".
-    if hotkey::activate_running_instance() {
+    // executable again means "show me the window". A second instance asked for from the app (or an
+    // elevated restart) skips that hand-off and starts on its own.
+    let standalone =
+        std::env::args_os().any(|arg| arg == "--new-instance" || arg == "--elevated-restart");
+    if !standalone && hotkey::activate_running_instance() {
         return Ok(());
     }
 
