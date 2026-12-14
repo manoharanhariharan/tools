@@ -1,13 +1,13 @@
 H-DesktopSearch release build
-tag: h-desktop-search-v2026.12.14.1
+tag: h-desktop-search-v2026.12.14.2
 version: 0.1.0
-buildVersion: 2026.12.14.1
-commit: b12c2d1
+buildVersion: 2026.12.14.2
+commit: 92e0d43
 dirty: false
-built: 2026-12-14T10:54:18.140Z
+built: 2026-12-14T10:55:35.531Z
 rustc: rustc 1.99.1 (58cf8f9c3 2026-10-13)
 cargo: cargo 1.99.1 (5f94df478 2026-08-27)
 signed: no
 
 artifacts:
-266aebe48c6332c3cf4891365c50ed271cc98ecc36e9adeb07b58c8b765c2ed6 13189632 h-desktop-search-v2026.12.14.1.exe
+266aebe48c6332c3cf4891365c50ed271cc98ecc36e9adeb07b58c8b765c2ed6 13189632 h-desktop-search-v2026.12.14.2.exe
