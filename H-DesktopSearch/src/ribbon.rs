@@ -40,41 +40,57 @@ impl Tab {
 }
 
 /// Height of one large ribbon button.
-const BUTTON: Vec2 = Vec2::new(76.0, 58.0);
+const BUTTON: Vec2 = Vec2::new(84.0, 62.0);
 /// Width of a group's bottom title, drawn only for spacing.
 const GROUP_GAP: f32 = 6.0;
 /// Space between a ribbon button's edge and its label.
-const LABEL_MARGIN: f32 = 6.0;
+const LABEL_MARGIN: f32 = 5.0;
 /// The label font size.
-const LABEL_FONT: f32 = 10.0;
+const LABEL_FONT: f32 = 11.0;
 /// Top of the first label line, measured from the button's top edge.
-const LABEL_TOP: f32 = 30.0;
+const LABEL_TOP: f32 = 36.0;
 /// Height of one label line.
-const LABEL_LINE: f32 = 11.0;
+const LABEL_LINE: f32 = 12.0;
+/// Height of a top-level ribbon tab.
+pub const TAB_HEIGHT: f32 = 28.0;
+/// Horizontal padding inside a tab, so labels sit in a clear tab shape.
+const TAB_PAD_X: f32 = 14.0;
+/// Font size of the tab labels.
+const TAB_FONT: f32 = 13.0;
+/// Corner radius of the top corners of a tab.
+const TAB_RADIUS: u8 = 4;
 
 /// Draws the tab strip and remembers the picked tab. Returns whether the tab changed.
+///
+/// Each tab is a real tab element: its own padded rectangle, a filled surface when active that
+/// meets the ribbon below, and a hover wash otherwise.
 pub fn tabs(ui: &mut egui::Ui, current: &mut Tab) -> bool {
     let mut picked = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        ui.spacing_mut().button_padding = Vec2::new(12.0, 4.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
         for tab in Tab::ALL {
             let selected = *current == tab;
-            let text = egui::RichText::new(tab.label())
-                .size(13.0)
-                .color(if selected {
-                    theme::accent()
-                } else {
-                    theme::text()
-                });
-            let response = ui.add(egui::Button::new(text).frame(false).selected(selected));
-            let rect = response.rect;
-            if selected {
-                ui.painter().line_segment(
-                    [rect.left_bottom(), rect.right_bottom()],
-                    Stroke::new(2.0, theme::accent()),
-                );
-            }
+            let color = if selected {
+                theme::text()
+            } else {
+                theme::muted()
+            };
+            let font = FontId::proportional(TAB_FONT);
+            let galley = ui
+                .painter()
+                .layout_no_wrap(tab.label().to_owned(), font, color);
+            let size = Vec2::new((galley.size().x + TAB_PAD_X * 2.0).ceil(), TAB_HEIGHT);
+            let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+            paint_tab(
+                ui.painter(),
+                rect,
+                selected,
+                response.hovered(),
+                color,
+                galley,
+            );
+            let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
             if response.clicked() {
                 picked = Some(tab);
             }
@@ -87,6 +103,93 @@ pub fn tabs(ui: &mut egui::Ui, current: &mut Tab) -> bool {
         return true;
     }
     false
+}
+
+/// A top-level menu shown as the accent-filled first tab, like the reference's **File** menu.
+pub fn menu_tab<R>(
+    ui: &mut egui::Ui,
+    label: &str,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> Option<R> {
+    let font = FontId::proportional(TAB_FONT);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, theme::on_accent());
+    let size = Vec2::new((galley.size().x + TAB_PAD_X * 2.0).ceil(), TAB_HEIGHT);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let fill = if response.hovered() {
+        theme::accent_light()
+    } else {
+        theme::accent()
+    };
+    let radius = egui::CornerRadius {
+        nw: TAB_RADIUS,
+        ne: TAB_RADIUS,
+        sw: 0,
+        se: 0,
+    };
+    ui.painter().rect_filled(rect, radius, fill);
+    ui.painter().galley(
+        egui::pos2(
+            (rect.center().x - galley.size().x / 2.0).round(),
+            (rect.center().y - galley.size().y / 2.0).round(),
+        ),
+        galley,
+        theme::on_accent(),
+    );
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    egui::Popup::menu(&response)
+        .width(240.0)
+        .show(|ui| {
+            ui.spacing_mut().button_padding = Vec2::new(8.0, 4.0);
+            add(ui)
+        })
+        .map(|inner| inner.inner)
+}
+
+/// Paints one top-level tab into `rect`.
+fn paint_tab(
+    painter: &egui::Painter,
+    rect: Rect,
+    selected: bool,
+    hovered: bool,
+    color: Color32,
+    galley: std::sync::Arc<egui::Galley>,
+) {
+    let radius = egui::CornerRadius {
+        nw: TAB_RADIUS,
+        ne: TAB_RADIUS,
+        sw: 0,
+        se: 0,
+    };
+    if selected {
+        painter.rect_filled(rect, radius, theme::bg());
+        // Only the top and sides are outlined: the bottom is open onto the ribbon, so the
+        // active tab and its commands read as one surface.
+        let stroke = Stroke::new(1.0, theme::grid());
+        let left = rect.left() + 0.5;
+        let right = rect.right() - 0.5;
+        let top = rect.top() + 0.5;
+        painter.line_segment([egui::pos2(left, top), egui::pos2(right, top)], stroke);
+        painter.line_segment(
+            [egui::pos2(left, top), egui::pos2(left, rect.bottom())],
+            stroke,
+        );
+        painter.line_segment(
+            [egui::pos2(right, top), egui::pos2(right, rect.bottom())],
+            stroke,
+        );
+    } else if hovered {
+        painter.rect_filled(rect, radius, theme::widget_hover());
+    }
+    painter.galley(
+        egui::pos2(
+            (rect.center().x - galley.size().x / 2.0).round(),
+            (rect.center().y - galley.size().y / 2.0).round(),
+        ),
+        galley,
+        color,
+    );
 }
 
 /// A large button with an icon above its label.
@@ -145,16 +248,24 @@ pub fn menu_button<R>(
 /// A named group of controls, with its title underneath like a ribbon group caption.
 pub fn group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(3, 0))
+        .inner_margin(egui::Margin::symmetric(5, 0))
         .show(ui, |ui| {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                ui.horizontal(|ui| {
+                let row = ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 1.0;
                     add(ui);
                 });
-                ui.add_space(2.0);
-                ui.label(egui::RichText::new(title).size(10.0).color(theme::muted()));
+                ui.add_space(3.0);
+                let width = row.response.rect.width();
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 13.0), Sense::hover());
+                ui.painter().text(
+                    rect.center_top(),
+                    Align2::CENTER_TOP,
+                    title,
+                    FontId::proportional(10.5),
+                    theme::muted(),
+                );
             });
         });
 }
@@ -162,7 +273,7 @@ pub fn group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
 /// A thin vertical line between groups.
 pub fn group_gap(ui: &mut egui::Ui) {
     ui.add_space(GROUP_GAP);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 58.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, BUTTON.y + 16.0), Sense::hover());
     ui.painter().line_segment(
         [rect.center_top(), rect.center_bottom()],
         Stroke::new(1.0, theme::grid()),
@@ -212,10 +323,10 @@ fn paint_icon(ui: &egui::Ui, rect: Rect, icon: Icon, enabled: bool) {
     } else {
         theme::muted()
     };
-    // A 20×20 box centred horizontally, with its top just under the button's top edge.
+    // A 24×24 box centred horizontally, with its top just under the button's top edge.
     let icon_rect = Rect::from_min_size(
-        rect.center_top() + Vec2::new(-10.0, 6.0),
-        Vec2::new(20.0, 20.0),
+        rect.center_top() + Vec2::new(-12.0, 5.0),
+        Vec2::new(24.0, 24.0),
     );
     icons::paint(ui.painter(), icon_rect, icon, color);
 }

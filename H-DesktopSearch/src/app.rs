@@ -11,7 +11,7 @@ use crate::icons::{self, Icon};
 use crate::index::{ATTR_HIDDEN, ATTR_SYSTEM, Index, SortKey, Source, data_dir};
 use crate::indexer::{Drive, IndexEvent, Indexer, Phase, fixed_drives};
 use crate::mft_helper::MftHelper;
-use crate::preview::{Content, Preview, PreviewLoader, SaveError};
+use crate::preview::{Content, ImagePreview, Preview, PreviewLoader, SaveError};
 use crate::quick_bar::{self, QuickBar};
 use crate::rename::{self, RenamePlan};
 use crate::ribbon::{self, Tab};
@@ -22,9 +22,7 @@ use crate::util::{
     TICKS_PER_SEC, format_filetime, format_size, fs_path, group_digits, local_offset, now_filetime,
     volume_name, win32_alias,
 };
-use eframe::egui::{
-    self, Align, Align2, Color32, FontId, Key, Layout, Modifiers, RichText, Stroke,
-};
+use eframe::egui::{self, Align, Color32, Key, Layout, Modifiers, RichText, Stroke};
 use egui_extras::{Column, TableBuilder};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -76,12 +74,14 @@ const STATUS_DURATION: Duration = Duration::from_secs(6);
 const COMPACT_HEADER_WIDTH: f32 = 860.0;
 /// Height of the header's top row (mark, File menu, tabs, right-hand buttons). Allocating it
 /// explicitly keeps the header panel from measuring itself against the whole window.
+#[cfg(test)]
 const HEADER_ROW_HEIGHT: f32 = 30.0;
 /// The text fields the result keys (arrows, Enter, F4 …) keep working in: the search box and the
 /// read-only preview text. Any other focused text field gets those keys itself.
 const SEARCH_BOX_ID: &str = "search_box";
 const CONTENT_BOX_ID: &str = "content_box";
 const PREVIEW_TEXT_ID: &str = "preview_text";
+const DOCUMENT_TEXT_ID: &str = "document_text";
 
 enum Pending {
     /// The item to select, by lower-case name and full path: rows move when the index updates.
@@ -249,6 +249,26 @@ fn join_paths(paths: &[PathBuf]) -> String {
         .map(|p| p.to_string_lossy())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// The smallest width the results pane keeps when the preview pane is open.
+const RESULTS_MIN_WIDTH: f32 = 300.0;
+/// The widest the results pane needs before the preview starts growing instead.
+const RESULTS_COMFY_WIDTH: f32 = 440.0;
+
+/// The width range of the right pane: `(min, max, default)`, outer sizes.
+///
+/// The results table is never allowed to be squeezed out of sight. On a narrow window the right
+/// pane takes what is left once the results have [`RESULTS_MIN_WIDTH`]; on a wide one it starts
+/// at its preferred 440 px and may be dragged out until the results keep
+/// [`RESULTS_COMFY_WIDTH`]. A size remembered from a wider window is clamped into this range, so
+/// shrinking the window cannot hide the results either.
+fn right_pane_range(total_width: f32) -> (f32, f32, f32) {
+    let keep_for_results = (total_width * 0.42).clamp(RESULTS_MIN_WIDTH, RESULTS_COMFY_WIDTH);
+    let max = (total_width - keep_for_results).max(200.0);
+    let min = 220.0_f32.min(max);
+    let default = 440.0_f32.clamp(min, max);
+    (min, max, default)
 }
 
 /// Whether the header is too narrow for the full button labels; it then shortens the keyboard
@@ -693,6 +713,8 @@ pub struct HDesktopSearchApp {
     preview_loader: PreviewLoader,
     /// Explorer's own icons, drawn once per extension and reused by every result row.
     shell_icons: ShellIcons,
+    /// The application mark shown at the left of the tab strip.
+    logo: egui::TextureHandle,
     /// Frames drawn so far, for the `HDS_SCREENSHOT` aid.
     frames: u32,
     /// Where `HDS_SCREENSHOT` asks for one frame to be written.
@@ -825,6 +847,22 @@ impl HDesktopSearchApp {
         };
         theme::set_mode(theme_mode);
         theme::install(&cc.egui_ctx);
+        // A small copy of the application icon for the tab strip, decoded once.
+        let logo = {
+            let image = image::load_from_memory(include_bytes!("../assets/logos/icon.png"))
+                .expect("bundled icon is a valid PNG")
+                .thumbnail(64, 64)
+                .to_rgba8();
+            let (width, height) = image.dimensions();
+            cc.egui_ctx.load_texture(
+                "app-logo",
+                egui::ColorImage::from_rgba_unmultiplied(
+                    [width as usize, height as usize],
+                    image.as_raw(),
+                ),
+                egui::TextureOptions::LINEAR,
+            )
+        };
 
         let ctx = cc.egui_ctx.clone();
         let searcher = Searcher::new(move || ctx.request_repaint());
@@ -914,6 +952,7 @@ impl HDesktopSearchApp {
             preview: None,
             preview_loader,
             shell_icons: ShellIcons::default(),
+            logo,
             frames: 0,
             debug_screenshot: std::env::var(SCREENSHOT_VAR)
                 .ok()
@@ -2416,71 +2455,102 @@ impl HDesktopSearchApp {
 
     fn ribbon(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let mut picked_theme = None;
-        let compact = header_compact(ui.available_width());
-        ui.horizontal(|ui| {
-            // The row is allocated at a fixed height, so a centred right-to-left layout cannot
-            // stretch the header panel over the whole window, and the controls at its right end
-            // always stay inside it.
-            let reserve = if compact { 210.0 } else { 300.0 };
-            let left = (ui.available_width() - reserve).max(200.0);
-            ui.allocate_ui_with_layout(
-                egui::vec2(left, HEADER_ROW_HEIGHT),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    app_mark(ui);
-                    ui.add_space(4.0);
-                    ui.menu_button("File", |ui| self.file_menu(ui, ctx));
-                    ui.add_space(2.0);
-                    ribbon::tabs(ui, &mut self.tab);
-                },
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Settings").clicked() {
-                    self.show_settings = true;
-                    self.show_help = false;
-                    self.show_keymap = false;
-                }
-                let shortcuts = if compact { "?" } else { "Shortcuts" };
-                if ui
-                    .button(shortcuts)
-                    .on_hover_text("Show the keyboard map (?)")
-                    .clicked()
-                {
-                    self.show_keymap = true;
-                    self.show_help = false;
-                }
-                ui.menu_button("Theme", |ui| {
-                    for mode in ThemeMode::ALL {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        // The top-level menu as a tab strip: the File menu is an accent-filled tab, the task
+        // tabs sit beside it with real padding and spacing, and the right-hand controls stay
+        // inside the strip. Its background is the tab bar colour; the active tab takes the
+        // ribbon surface colour and opens onto the commands below it.
+        egui::Frame::new()
+            .fill(theme::panel())
+            .inner_margin(egui::Margin {
+                left: 10,
+                right: 10,
+                top: 4,
+                bottom: 0,
+            })
+            .show(ui, |ui| {
+                let compact = header_compact(ui.available_width());
+                let reserve = if compact { 210.0 } else { 300.0 };
+                let left = (ui.available_width() - reserve).max(200.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(left, ribbon::TAB_HEIGHT),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            app_mark(ui, &self.logo);
+                            ui.add_space(6.0);
+                            ribbon::menu_tab(ui, "File", |ui| self.file_menu(ui, ctx));
+                            ui.add_space(4.0);
+                            ribbon::tabs(ui, &mut self.tab);
+                        },
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.spacing_mut().button_padding = egui::vec2(10.0, 3.0);
+                        if ui.button("Settings").clicked() {
+                            self.show_settings = true;
+                            self.show_help = false;
+                            self.show_keymap = false;
+                        }
+                        let shortcuts = if compact { "?" } else { "Shortcuts" };
                         if ui
-                            .selectable_label(self.theme == mode, mode.label())
+                            .button(shortcuts)
+                            .on_hover_text("Show the keyboard map (?)")
                             .clicked()
                         {
-                            picked_theme = Some(mode);
-                            ui.close();
+                            self.show_keymap = true;
+                            self.show_help = false;
                         }
-                    }
+                        ui.menu_button("Theme", |ui| {
+                            for mode in ThemeMode::ALL {
+                                if ui
+                                    .selectable_label(self.theme == mode, mode.label())
+                                    .clicked()
+                                {
+                                    picked_theme = Some(mode);
+                                    ui.close();
+                                }
+                            }
+                        });
+                    });
                 });
             });
-        });
         if let Some(mode) = picked_theme {
             self.choose_theme(ctx, mode);
         }
-        ui.add_space(2.0);
-        egui::ScrollArea::horizontal()
-            .id_salt("ribbon")
-            .max_height(78.0)
-            .auto_shrink([false, true])
+        let body = egui::Frame::new()
+            .fill(theme::bg())
+            .inner_margin(egui::Margin {
+                left: 10,
+                right: 10,
+                top: 4,
+                bottom: 4,
+            })
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    match self.tab {
-                        Tab::Home => self.ribbon_home(ui, ctx),
-                        Tab::Operations => self.ribbon_operations(ui, ctx),
-                        Tab::View => self.ribbon_view(ui, ctx),
-                        Tab::Options => self.ribbon_options(ui, ctx),
-                    }
-                });
+                egui::ScrollArea::horizontal()
+                    .id_salt("ribbon")
+                    .max_height(94.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            match self.tab {
+                                Tab::Home => self.ribbon_home(ui, ctx),
+                                Tab::Operations => self.ribbon_operations(ui, ctx),
+                                Tab::View => self.ribbon_view(ui, ctx),
+                                Tab::Options => self.ribbon_options(ui, ctx),
+                            }
+                        });
+                    });
             });
+        // A crisp line separates the ribbon surface from the search area below.
+        let rect = body.response.rect;
+        ui.painter().hline(
+            rect.x_range(),
+            rect.bottom() - 0.5,
+            Stroke::new(1.0, theme::grid()),
+        );
     }
 
     fn file_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -5122,16 +5192,38 @@ fn save_png(path: &str, image: &egui::ColorImage) -> std::io::Result<()> {
         .map_err(|error| std::io::Error::other(error.to_string()))
 }
 
+/// Uploads a decoded preview image as a texture, once per preview.
+fn upload_preview(ctx: &egui::Context, image: &mut ImagePreview) {
+    if let Some(pixels) = image.pixels.take() {
+        image.texture =
+            Some(ctx.load_texture("preview-image", pixels, egui::TextureOptions::LINEAR));
+    }
+}
+
+/// The ribbon mark that stands for a file kind on a card with no preview.
+fn kind_icon(kind: &str) -> Icon {
+    match kind {
+        "PDF document" => Icon::Pdf,
+        "Word document" => Icon::Word,
+        "Spreadsheet" => Icon::Sheet,
+        "Presentation" => Icon::Slides,
+        "Archive" => Icon::Zip,
+        "Program" => Icon::Exe,
+        "Video" => Icon::Video,
+        "Audio" => Icon::Audio,
+        _ => Icon::Document,
+    }
+}
+
 fn show_content(ui: &mut egui::Ui, content: &mut Content, shell_icons: &mut ShellIcons) {
     // Uploaded once; the texture is freed when the preview is replaced.
-    if let Content::Image(image) = content
-        && let Some(pixels) = image.pixels.take()
-    {
-        image.texture = Some(ui.ctx().load_texture(
-            "preview-image",
-            pixels,
-            egui::TextureOptions::LINEAR,
-        ));
+    match content {
+        Content::Image(image) => upload_preview(ui.ctx(), image),
+        Content::Thumbnail { image, .. } => upload_preview(ui.ctx(), image),
+        Content::Audio {
+            image: Some(image), ..
+        } => upload_preview(ui.ctx(), image),
+        _ => {}
     }
     match &*content {
         Content::Text { text, truncated } => {
@@ -5159,6 +5251,112 @@ fn show_content(ui: &mut egui::Ui, content: &mut Content, shell_icons: &mut Shel
                 });
             }
         }
+        Content::Thumbnail { kind, image } => {
+            if let Some(texture) = &image.texture {
+                let avail = ui.available_size();
+                let max = egui::vec2((avail.x - 24.0).max(96.0), (avail.y - 54.0).max(96.0));
+                egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+                    ui.vertical_centered(|ui| {
+                        egui::Frame::new()
+                            .fill(theme::panel_2())
+                            .stroke(Stroke::new(1.0, theme::border()))
+                            .corner_radius(3)
+                            .inner_margin(8)
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::Image::new(texture)
+                                        .max_size(max)
+                                        .maintain_aspect_ratio(true),
+                                );
+                            });
+                        ui.add_space(8.0);
+                        ui.label(RichText::new(*kind).color(theme::muted()));
+                    });
+                });
+            }
+        }
+        Content::Document {
+            kind,
+            text,
+            truncated,
+            note,
+        } => {
+            ui.label(RichText::new(*kind).small().strong());
+            ui.label(RichText::new(*note).small().color(theme::muted()));
+            if *truncated {
+                ui.weak("Showing the beginning of the document.");
+            }
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical()
+                .auto_shrink(false)
+                .id_salt("preview_document")
+                .show(ui, |ui| {
+                    let mut view: &str = text;
+                    ui.add(
+                        egui::TextEdit::multiline(&mut view)
+                            .id(egui::Id::unique(DOCUMENT_TEXT_ID))
+                            .desired_width(f32::INFINITY),
+                    );
+                });
+        }
+        Content::Audio {
+            title,
+            artist,
+            album,
+            details,
+            image,
+        } => {
+            ui.add_space(4.0);
+            if let Some(texture) = image.as_ref().and_then(|image| image.texture.as_ref()) {
+                ui.vertical_centered(|ui| {
+                    egui::Frame::new()
+                        .fill(theme::panel_2())
+                        .stroke(Stroke::new(1.0, theme::border()))
+                        .corner_radius(4)
+                        .inner_margin(6)
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::Image::new(texture)
+                                    .max_size(egui::vec2(240.0, 240.0))
+                                    .maintain_aspect_ratio(true)
+                                    .corner_radius(2),
+                            );
+                        });
+                });
+                ui.add_space(10.0);
+            } else {
+                ui.vertical_centered(|ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(64.0, 64.0), egui::Sense::hover());
+                    ui.painter()
+                        .circle_filled(rect.center(), 32.0, theme::accent_dim());
+                    icons::paint(
+                        ui.painter(),
+                        rect.shrink(16.0),
+                        Icon::Audio,
+                        theme::accent(),
+                    );
+                });
+                ui.add_space(8.0);
+            }
+            if let Some(title) = title {
+                ui.add(egui::Label::new(RichText::new(title).heading()).wrap());
+            }
+            if let Some(artist) = artist {
+                ui.add(egui::Label::new(RichText::new(artist).size(14.0)).wrap());
+            }
+            if let Some(album) = album {
+                ui.add(egui::Label::new(RichText::new(album).color(theme::muted())).wrap());
+            }
+            if title.is_none() && artist.is_none() && album.is_none() {
+                ui.label(
+                    RichText::new("No title, artist or album tags in this file.")
+                        .color(theme::muted()),
+                );
+            }
+            ui.add_space(6.0);
+            ui.label(RichText::new(details).small().color(theme::muted()));
+        }
         Content::Binary { kind, dump } => {
             ui.add_space(10.0);
             let (rect, _) = ui.allocate_exact_size(egui::vec2(52.0, 52.0), egui::Sense::hover());
@@ -5167,15 +5365,15 @@ fn show_content(ui: &mut egui::Ui, content: &mut Content, shell_icons: &mut Shel
             icons::paint(
                 ui.painter(),
                 rect.shrink(13.0),
-                Icon::Document,
+                kind_icon(kind),
                 theme::accent(),
             );
             ui.add_space(10.0);
             ui.label(RichText::new(*kind).strong().size(15.0));
             ui.label(
                 RichText::new(
-                    "This build shows text, images and folders here. Open the file to see it in \
-                     its own application.",
+                    "No preview is available for this file. Open it in its own application to \
+                     see it.",
                 )
                 .color(theme::muted()),
             );
@@ -5221,15 +5419,14 @@ fn show_content(ui: &mut egui::Ui, content: &mut Content, shell_icons: &mut Shel
     }
 }
 
-fn app_mark(ui: &mut egui::Ui) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, 7.0, theme::accent());
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        "H",
-        FontId::proportional(15.0),
-        theme::on_accent(),
+fn app_mark(ui: &mut egui::Ui, logo: &egui::TextureHandle) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::hover());
+    let snapped = egui::Rect::from_min_size(rect.min.round(), rect.size());
+    ui.painter().image(
+        logo.id(),
+        snapped,
+        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
+        Color32::WHITE,
     );
 }
 
@@ -5388,11 +5585,7 @@ impl eframe::App for HDesktopSearchApp {
         }
 
         egui::Panel::top("menu")
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::panel())
-                    .inner_margin(egui::Margin::symmetric(10, 6)),
-            )
+            .frame(egui::Frame::new().fill(theme::panel()))
             .show(ui, |ui| self.ribbon(ui, &ctx));
         egui::Panel::top("search")
             .frame(
@@ -5409,10 +5602,13 @@ impl eframe::App for HDesktopSearchApp {
             )
             .show(ui, |ui| self.status_bar(ui, &ctx));
         if self.show_preview {
+            // The results pane always keeps its share of the window: the preview can grow, but
+            // never far enough to hide the list it is previewing.
+            let (min, max, default) = right_pane_range(ui.available_width());
             egui::Panel::right("preview")
                 .resizable(true)
-                .default_size(440.0)
-                .min_size(260.0)
+                .size_range(min..=max)
+                .default_size(default)
                 .frame(
                     egui::Frame::new()
                         .fill(theme::bg())
@@ -5884,6 +6080,27 @@ mod tests {
             assert!(*width >= kind.width().1, "{kind:?} is below its minimum");
         }
         assert!(crowded[4] >= Extension.width().1, "{crowded:?}");
+    }
+
+    /// The preview pane can be widened, but never far enough to squeeze the results away.
+    #[test]
+    fn the_preview_pane_never_hides_the_results() {
+        for width in [640.0_f32, 900.0, 1200.0, 1856.0, 3840.0] {
+            let (min, max, default) = right_pane_range(width);
+            assert!(
+                min <= default && default <= max,
+                "{width}: {min}/{default}/{max}"
+            );
+            assert!(max >= 200.0, "{width}: {max}");
+            assert!(
+                width - max >= RESULTS_MIN_WIDTH,
+                "{width}: the results would be only {} wide",
+                width - max
+            );
+        }
+        // A remembered wider size is clamped by the panel's maximum, so it cannot hide the list.
+        let (_, max, _) = right_pane_range(800.0);
+        assert!(max < 800.0 - RESULTS_MIN_WIDTH + 1.0);
     }
 
     /// The header panel must size itself to its row, not to the window. A centred right-to-left

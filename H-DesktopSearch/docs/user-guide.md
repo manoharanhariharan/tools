@@ -35,9 +35,10 @@ indexing, the quick search bar, the notification area icon and Properties are no
 
 ## Window
 
-The top of the window is a ribbon with four tabs — **Home**, **Operations**, **View** and
-**Options** — plus a small **File** menu. Each tab holds named groups of large buttons, drawn with
-vector icons; a long label wraps onto two lines rather than being cut short.
+The top of the window is a ribbon with a tab strip — an accent **File** menu tab and **Home**,
+**Operations**, **View** and **Options** tabs — with the application icon at the left. Each tab
+holds named groups of large buttons, drawn with vector icons; a long label wraps onto two lines
+rather than being cut short.
 
 - **Home** — include files, include folders, file-type filters, content search, rescan, date and
   size filters, the result-list switches, saved searches, and Settings.
@@ -66,11 +67,13 @@ Below the ribbon:
   dimmed. Rows carry Explorer's own icon for each file type (a PDF looks like a PDF, an executable
   like an executable). `Ctrl+click` adds or removes a row, `Shift+click` selects a range, and
   `Ctrl+A` selects everything.
-- **Right pane** (F2) — two tabs. **Preview** shows the selected item: text files with an editor,
-  images, or a folder's contents. Other formats (PDF, Office documents, archives, media, …) show
-  a card naming the file type with a collapsed **Show the first bytes as a hex dump** disclosure
-  underneath. **Content** lists the matching files
-  and lines from the content search. Drag its left edge to resize it.
+- **Right pane** (F2) — two tabs. **Preview** shows the selected item: text files with an editor;
+  images; folders; PDFs and Word/ODF/spreadsheet/presentation documents as their extracted text;
+  videos and other shell-known formats as Explorer's thumbnail; and audio files with their title,
+  artist, album, stream details and cover art. Formats with no preview show a card naming the file
+  type with a collapsed **Show the first bytes as a hex dump** disclosure underneath. **Content**
+  lists the matching files and lines from the content search. Drag its left edge to resize it; the
+  pane is clamped so the result list always keeps its place and can never be hidden behind it.
 - **Status bar** — number of results and their total size, search time, and one indicator per drive:
   `…` waiting, `45%` reading the MFT, `1,234,567` entries found by a folder scan so far,
   `✔` ready, `⟳` refreshing in the background, `✖` failed (hover for details). The hover text

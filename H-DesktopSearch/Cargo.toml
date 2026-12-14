@@ -21,9 +21,13 @@ egui = { version = "0.37", default-features = false, features = ["monochrome_emo
 egui_extras = "0.37"
 globset = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "ico", "gif", "webp"] }
+lofty = "0.24"
 memchr = "2.8"
+pdf-extract = "0.12"
+quick-xml = "0.41"
 raw-window-handle = "0.6"
 regex = "1.11"
+zip = { version = "7.3", default-features = false, features = ["deflate-flate2"] }
 
 # The Win32 calls are made on Windows only.
 [target.'cfg(windows)'.dependencies]

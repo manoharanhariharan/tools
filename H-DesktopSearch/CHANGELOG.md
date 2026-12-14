@@ -8,6 +8,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Real previews for known document and media types in the right pane: PDFs, Word (`.docx`/`.odt`),
+  spreadsheets (`.xlsx`) and presentations (`.pptx`) preview their extracted text; videos and
+  other shell-known formats show Explorer's thumbnail; audio files show their tags (title, artist,
+  album), duration/rate/bitrate and embedded cover art; images still decode directly, with other
+  image formats (SVG, TIFF, HEIC) using the shell thumbnail. Files with no handler or readable
+  content fall back to a typed card.
+- Windows shell thumbnail extraction (`src/thumbnails.rs`, `IShellItemImageFactory::GetImage`),
+  document text extraction (`src/documents.rs`), and audio tag/cover reading (`src/media.rs`).
 - Native Windows file icons in the results table: each row asks Explorer for the icon of its file
   type (`SHGetFileInfoW` with `SHGFI_USEFILEATTRIBUTES`), rasterises it to RGBA and caches one
   texture per extension and size (16 px, or 32 px on a dense screen). A PDF now looks like a PDF
@@ -40,6 +48,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The results pane can no longer be squeezed away by the preview/content pane: the right pane's
+  width is clamped to what the window can spare (at least 300 px, or 440 px on wider windows, stay
+  for the result list), including when shrinking the window or restoring a width remembered from a
+  larger window.
 - The header no longer stretches over the whole window. Its first row is allocated at a fixed
   height, so the search boxes, the results table and the preview pane always keep their room; the
   theme, keyboard-map and Settings buttons are laid out from the right edge and can no longer be
@@ -49,6 +61,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The top-level menu is now a proper tab strip: **File** is an accent-filled tab opening the file
+  menu, **Home/Operations/View/Options** are padded tab elements with a filled, outlined active tab
+  that opens onto the ribbon surface, and the strip has clear spacing and tab hover states. The
+  application icon replaces the letter badge.
+- Ribbon buttons use larger 24 px icons and 11 pt labels on 84×62 buttons, and group captions are
+  centred under their groups, matching the reference ribbon's proportions.
 - The results table is a ruled grid: header and body share one divider colour (`theme::grid`), so
   each column reads as a continuous line, and column widths are recomputed from the pane width
   (Name and Folder Path share the surplus or shortfall, fixed columns keep their width), so the

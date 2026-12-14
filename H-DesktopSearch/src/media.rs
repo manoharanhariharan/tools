@@ -1,0 +1,152 @@
+//! Audio tags and cover art for the preview pane.
+//!
+//! Audio files have no picture to show unless they carry cover art in their tags. `lofty` reads
+//! the common tag formats (ID3v2, Vorbis comments, MP4 atoms, …) and the stream properties, so a
+//! selected song shows its title, artist, album, duration and cover instead of a generic card.
+
+use std::io::Cursor;
+use std::path::Path;
+use std::time::Duration;
+
+use lofty::prelude::*;
+use lofty::probe::Probe;
+
+/// Largest side of the cover picture shown in the pane.
+const COVER_SIDE: u32 = 768;
+/// Largest cover file decoded, and the memory its decoder may use.
+const COVER_MAX_BYTES: u64 = 32 * 1024 * 1024;
+const COVER_MAX_ALLOC: u64 = 128 * 1024 * 1024;
+
+/// What the preview pane shows for an audio file.
+pub struct AudioPreview {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    /// Format, duration, rate, channels and bitrate, joined for one line.
+    pub details: String,
+    /// Cover art decoded to straight RGBA, when the file embeds a readable picture.
+    pub cover: Option<(usize, usize, Vec<u8>)>,
+}
+
+/// Reads the tags and stream properties of an audio file.
+///
+/// Returns `None` when the file is not a recognised audio stream; the caller falls back to the
+/// shell thumbnail or the typed card.
+pub fn read_audio(path: &Path, ext: &str) -> Option<AudioPreview> {
+    let tagged = Probe::open(path)
+        .ok()?
+        .guess_file_type()
+        .ok()?
+        .read()
+        .ok()?;
+    let properties = tagged.properties();
+    let tag = tagged.primary_tag().or_else(|| tagged.first_tag());
+
+    let text = |value: Option<std::borrow::Cow<'_, str>>| {
+        value
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty())
+    };
+    let title = text(tag.and_then(|tag| tag.title()));
+    let artist = text(tag.and_then(|tag| tag.artist()));
+    let album = text(tag.and_then(|tag| tag.album()));
+
+    let mut details = vec![if ext.is_empty() {
+        "Audio".to_string()
+    } else {
+        ext.to_ascii_uppercase()
+    }];
+    let duration = properties.duration();
+    if !duration.is_zero() {
+        details.push(format_duration(duration));
+    }
+    if let Some(rate) = properties.sample_rate() {
+        details.push(format!("{:.1} kHz", f64::from(rate) / 1000.0));
+    }
+    if let Some(channels) = properties.channels() {
+        details.push(match channels {
+            1 => "Mono".to_string(),
+            2 => "Stereo".to_string(),
+            other => format!("{other} channels"),
+        });
+    }
+    if let Some(bitrate) = properties.audio_bitrate() {
+        details.push(format!("{bitrate} kbps"));
+    }
+
+    let cover = tag
+        .and_then(|tag| tag.pictures().first())
+        .and_then(|picture| decode_cover(picture.data()));
+
+    Some(AudioPreview {
+        title,
+        artist,
+        album,
+        details: details.join("  ·  "),
+        cover,
+    })
+}
+
+/// `m:ss`, or `h:mm:ss` once an hour is reached.
+fn format_duration(duration: Duration) -> String {
+    let total = duration.as_secs();
+    let hours = total / 3600;
+    let minutes = (total % 3600) / 60;
+    let seconds = total % 60;
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+
+/// Decodes embedded cover art within the image budgets, scaled down to [`COVER_SIDE`].
+fn decode_cover(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
+    if bytes.is_empty() || bytes.len() as u64 > COVER_MAX_BYTES {
+        return None;
+    }
+    let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut reader = image::ImageReader::new(Cursor::new(bytes))
+            .with_guessed_format()
+            .ok()?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(8192);
+        limits.max_image_height = Some(8192);
+        limits.max_alloc = Some(COVER_MAX_ALLOC);
+        reader.limits(limits);
+        let mut image = reader.decode().ok()?;
+        if image.width().max(image.height()) > COVER_SIDE {
+            image = image.thumbnail(COVER_SIDE, COVER_SIDE);
+        }
+        Some(image.into_rgba8())
+    }))
+    .ok()??;
+    let (width, height) = decoded.dimensions();
+    Some((width as usize, height as usize, decoded.into_raw()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn durations_read_as_track_times() {
+        assert_eq!(format_duration(Duration::from_secs(0)), "0:00");
+        assert_eq!(format_duration(Duration::from_secs(7)), "0:07");
+        assert_eq!(format_duration(Duration::from_secs(194)), "3:14");
+        assert_eq!(format_duration(Duration::from_secs(3725)), "1:02:05");
+    }
+
+    #[test]
+    fn non_audio_files_are_declined() {
+        let dir = std::env::temp_dir().join(format!(
+            "h-desktop-search-audio-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("not-a-song.mp3");
+        std::fs::write(&path, b"definitely not an audio stream").unwrap();
+        assert!(read_audio(&path, "mp3").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

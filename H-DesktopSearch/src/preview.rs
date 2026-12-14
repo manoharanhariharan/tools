@@ -36,6 +36,27 @@ pub enum Content {
         truncated: bool,
     },
     Image(ImagePreview),
+    /// A picture the shell drew for a document or media file (PDF, Office, video, audio cover
+    /// art, …), shown with the file's kind underneath.
+    Thumbnail {
+        kind: &'static str,
+        image: ImagePreview,
+    },
+    /// The text layer of a PDF or a Word/ODF document, read-only.
+    Document {
+        kind: &'static str,
+        text: String,
+        truncated: bool,
+        note: &'static str,
+    },
+    /// An audio file's tags and cover art.
+    Audio {
+        title: Option<String>,
+        artist: Option<String>,
+        album: Option<String>,
+        details: String,
+        image: Option<ImagePreview>,
+    },
     /// Bytes this build cannot show: the file's kind (e.g. "PDF document") and a hex dump of the
     /// first bytes, which the UI hides behind a disclosure.
     Binary {
@@ -376,6 +397,57 @@ impl Preview {
                     texture: None,
                 }),
                 Err(e) => Content::Message(format!("Cannot show image: {e}")),
+            };
+        }
+        // Audio tags carry the title, artist and cover art, which is a richer preview than any
+        // picture of the file itself.
+        if binary_kind(&ext) == "Audio"
+            && let Some(audio) = crate::media::read_audio(&self.path, &ext)
+        {
+            self.not_editable = Some("not a text file".into());
+            return Content::Audio {
+                title: audio.title,
+                artist: audio.artist,
+                album: audio.album,
+                details: audio.details,
+                image: audio.cover.map(|(width, height, rgba)| ImagePreview {
+                    pixels: Some(egui::ColorImage::from_rgba_unmultiplied(
+                        [width, height],
+                        &rgba,
+                    )),
+                    texture: None,
+                }),
+            };
+        }
+        // Documents and media have no decoder of our own, but Windows usually has a thumbnail
+        // handler registered for them (Edge or Acrobat for PDF, Office for documents, the media
+        // codecs for video, album art for audio). Ask the shell before falling back to bytes.
+        if let Some(kind) = thumbnail_kind(&ext)
+            && let Some((width, height, rgba)) = crate::thumbnails::thumbnail(&self.path)
+        {
+            self.not_editable = Some("not a text file".into());
+            return Content::Thumbnail {
+                kind,
+                image: ImagePreview {
+                    pixels: Some(egui::ColorImage::from_rgba_unmultiplied(
+                        [width as usize, height as usize],
+                        &rgba,
+                    )),
+                    texture: None,
+                },
+            };
+        }
+        // PDFs and Word/ODF documents without a thumbnail handler still have a text layer.
+        if let Some((kind, note)) = document_kind(&ext)
+            && meta.len() <= crate::documents::MAX_DOCUMENT_BYTES
+            && let Some((text, truncated)) = extract_document(&self.path, &ext)
+        {
+            self.not_editable = Some("not a text file".into());
+            return Content::Document {
+                kind,
+                text,
+                truncated,
+                note,
             };
         }
 
@@ -916,6 +988,72 @@ fn load_dir(path: &Path, stale: &dyn Fn() -> bool) -> Content {
     Content::Directory { entries, total }
 }
 
+/// Image formats the built-in decoder does not read but the shell may thumbnail.
+const SHELL_IMAGE_EXTENSIONS: &[&str] = &["svg", "tif", "tiff", "heic", "heif"];
+
+/// The kind label of a file whose thumbnail the shell may draw, or `None` for every other file.
+///
+/// Text files are never asked for: reading them directly gives a better preview than a picture
+/// of a page. Everything named by [`binary_kind`] is a known document or media type, plus the
+/// image formats outside [`IMAGE_EXTENSIONS`].
+fn thumbnail_kind(ext: &str) -> Option<&'static str> {
+    if SHELL_IMAGE_EXTENSIONS.contains(&ext) {
+        return Some("Image");
+    }
+    match binary_kind(ext) {
+        "Binary file" => None,
+        kind => Some(kind),
+    }
+}
+
+/// The kind and explanatory note of a document whose text layer is previewed.
+fn document_kind(ext: &str) -> Option<(&'static str, &'static str)> {
+    match ext {
+        "pdf" => Some((
+            "PDF document",
+            "Text extracted from the PDF. Layout and images are not shown.",
+        )),
+        "docx" => Some((
+            "Word document",
+            "Text extracted from the document. Layout and images are not shown.",
+        )),
+        "odt" => Some((
+            "Word document",
+            "Text extracted from the document. Layout and images are not shown.",
+        )),
+        "xlsx" => Some((
+            "Spreadsheet",
+            "Cell text extracted from the workbook. Formatting and formulas are not shown.",
+        )),
+        "pptx" => Some((
+            "Presentation",
+            "Slide text extracted from the presentation. Layout and images are not shown.",
+        )),
+        _ => None,
+    }
+}
+
+/// Reads a bounded document and extracts its text, or `None` when it cannot be read or parsed.
+fn extract_document(path: &Path, ext: &str) -> Option<(String, bool)> {
+    let file = fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    (&file)
+        .take(crate::documents::MAX_DOCUMENT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > crate::documents::MAX_DOCUMENT_BYTES {
+        return None;
+    }
+    match ext {
+        "pdf" => crate::documents::pdf_text(&bytes),
+        "docx" => crate::documents::docx_text(&bytes),
+        "odt" => crate::documents::odt_text(&bytes),
+        "xlsx" => crate::documents::xlsx_text(&bytes),
+        "pptx" => crate::documents::pptx_text(&bytes),
+        _ => None,
+    }
+}
+
 /// What a binary file with `ext` is, named the way its users name it.
 ///
 /// The preview pane cannot show these formats, but calling a PDF a "PDF document" instead of a
@@ -981,6 +1119,67 @@ mod tests {
         // Anything unrecognised still says what it is.
         assert_eq!(binary_kind("dat"), "Binary file");
         assert_eq!(binary_kind(""), "Binary file");
+    }
+
+    /// Known document and media extensions ask the shell for a thumbnail; plain text never does.
+    #[test]
+    fn thumbnail_candidates_are_documents_media_and_extra_images() {
+        assert_eq!(thumbnail_kind("pdf"), Some("PDF document"));
+        assert_eq!(thumbnail_kind("docx"), Some("Word document"));
+        assert_eq!(thumbnail_kind("mp4"), Some("Video"));
+        assert_eq!(thumbnail_kind("mp3"), Some("Audio"));
+        assert_eq!(thumbnail_kind("svg"), Some("Image"));
+        assert_eq!(thumbnail_kind("txt"), None);
+        assert_eq!(thumbnail_kind("rs"), None);
+        assert_eq!(thumbnail_kind(""), None);
+    }
+
+    #[test]
+    fn documents_report_the_text_they_extract() {
+        let (kind, note) = document_kind("pdf").expect("pdf text preview");
+        assert_eq!(kind, "PDF document");
+        assert!(note.contains("Layout and images"));
+        assert_eq!(
+            document_kind("docx").map(|(kind, _)| kind),
+            Some("Word document")
+        );
+        assert_eq!(
+            document_kind("odt").map(|(kind, _)| kind),
+            Some("Word document")
+        );
+        assert!(
+            document_kind("doc").is_none(),
+            "legacy .doc has no built-in parser"
+        );
+    }
+
+    /// A `.docx` selected in the result list previews its text instead of its bytes.
+    #[test]
+    fn docx_files_preview_their_text() {
+        use std::io::Write;
+        let xml = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Preview body</w:t></w:r></w:p></w:body></w:document>"#;
+        let mut bytes = Vec::new();
+        {
+            let mut writer = zip::ZipWriter::new(io::Cursor::new(&mut bytes));
+            writer
+                .start_file(
+                    "word/document.xml",
+                    zip::write::SimpleFileOptions::default(),
+                )
+                .unwrap();
+            writer.write_all(xml.as_bytes()).unwrap();
+            writer.finish().unwrap();
+        }
+        let path = temp("preview-body.docx", &bytes);
+        let preview = Preview::load(&path, false);
+        match &preview.content {
+            Content::Document { kind, text, .. } => {
+                assert_eq!(*kind, "Word document");
+                assert!(text.contains("Preview body"), "{text:?}");
+            }
+            _ => panic!("expected a document text preview"),
+        }
+        assert!(!preview.can_edit());
     }
 
     /// Writes a fixture. The folder is shared by every run and each name belongs to one test, so

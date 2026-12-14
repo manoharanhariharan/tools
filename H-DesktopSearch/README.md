@@ -25,9 +25,10 @@ filters millions of entries on every keystroke.
 ## Features
 
 - **All drives, one search box.** Results sort by name, path, size or date.
-- **Ribbon UI.** Home, Operations, View and Options tabs group the commands like a modern file
-  manager, with filters, content search and saved searches on the Home tab. Long button labels wrap
-  onto two lines instead of being clipped.
+- **Ribbon UI.** A tab strip with an accent **File** menu tab and padded **Home**, **Operations**,
+  **View** and **Options** tabs groups the commands like a modern file manager, with filters,
+  content search and saved searches on the Home tab. Long button labels wrap onto two lines instead
+  of being clipped, and the application icon sits at the left of the strip.
 - **Native file icons and a ruled grid.** Result rows show Explorer's own icon for each file type
   (folders, PDFs, Office documents, archives, executables, …) on a grid with visible column rules;
   the columns share the window width so nothing is clipped at the right edge.
@@ -51,8 +52,11 @@ filters millions of entries on every keystroke.
   | `regex:^\d{4}-` | names matching a regular expression |
 
 - **Preview and edit.** Text files open in an inline editor (Ctrl+S saves, keeping the encoding and
-  line endings); images and folder listings preview too. Other formats show a card naming the file
-  type, with the first bytes available behind a collapsed hex dump.
+  line endings); images and folder listings preview too. PDF, Word, spreadsheet and presentation
+  files preview their text, videos show Explorer's thumbnail, and audio files show their tags and
+  cover art; other formats keep a typed card with the first bytes behind a collapsed hex dump.
+- **The results are always in view.** The preview/content pane is resizable but clamped, so a
+  dragged or remembered width can never hide the result list.
 - **Shell actions.** Open, show in folder, Properties, copy path or name, open in an external editor.
 - **Multi-selection and maintenance.** Ctrl/Shift-click, select all/none/invert, delete with one
   confirmation, bulk rename with a checked preview, CSV export and a printable result list.
