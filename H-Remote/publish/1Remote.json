@@ -1,0 +1,74 @@
+﻿{
+  "General": {
+    "CurrentLanguageCode": "en-us",
+    "ServerViewStatus": 1,
+    "DoNotCheckNewVersion": false,
+    "CloseButtonBehavior": 1,
+    "StartMinimised": false,
+    "SidebarCollapsed": false,
+    "ConfirmBeforeClosingSession": false,
+    "ShowSessionIconInSessionWindow": true,
+    "TabHeaderShowIconButton": true,
+    "TabHeaderShowCloseButton": true,
+    "TabHeaderShowReConnectButton": false,
+    "ShowRecentlySessionInTray": false,
+    "ShowNoteFieldInListView": true,
+    "LogLevel": 2,
+    "CopyPortWhenCopyAddress": true,
+    "TabWindowCloseButtonOnLeft": false,
+    "TabWindowSetFocusToLocalDesktopOnMouseLeaveRdpWindow": false,
+    "FileTransmitDateTimeFormat": 0
+  },
+  "Launcher": {
+    "LauncherEnabled": true,
+    "HotKeyModifiers": 1,
+    "HotKeyKey": 56,
+    "ShowNoteFieldInLauncher": true,
+    "ShowCredentials": true,
+    "IsMatchingCredentials": true,
+    "AllowSaveInfoInQuickConnect": true
+  },
+  "KeywordMatch": {
+    "EnabledMatchers": [
+      "DirectMatchProvider",
+      "InitialsMatchProvider"
+    ]
+  },
+  "DatabaseCheckPeriod": 10,
+  "DatabaseReconnectPeriod": 120,
+  "SqliteDatabasePath": ".\\1Remote.db",
+  "Theme": {
+    "ThemeName": "Greystone",
+    "PrimaryMidColor": "#FFC7D0D5",
+    "PrimaryLightColor": "#F9FDFD",
+    "PrimaryDarkColor": "#9FA6AA",
+    "PrimaryTextColor": "#FF1B2C3F",
+    "AccentMidColor": "#FFFF7247",
+    "AccentLightColor": "#FFED583A",
+    "AccentDarkColor": "#CC5B38",
+    "AccentTextColor": "#FFFFFFFF",
+    "BackgroundColor": "#FFF5F5F5",
+    "BackgroundTextColor": "#000000",
+    "FontFamily": "Segoe UI",
+    "FontSize": 13,
+    "GetPrimaryMidColor": "#FFC7D0D5",
+    "GetPrimaryLightColor": "#FFF9FDFD",
+    "GetPrimaryDarkColor": "#FF9FA6AA",
+    "GetPrimaryTextColor": "#FF1B2C3F",
+    "GetAccentMidColor": "#FFFF7247",
+    "GetAccentLightColor": "#FFED583A",
+    "GetAccentDarkColor": "#FFCC5B38",
+    "GetAccentTextColor": "#FFFFFFFF",
+    "GetBackgroundColor": "#FFF5F5F5",
+    "GetBackgroundTextColor": "#FF000000"
+  },
+  "Engagement": {
+    "InstallTime": "2026-12-11T00:00:00+05:30",
+    "DoNotShowAgain": false,
+    "DoNotShowAgainVersionString": "",
+    "LastRequestRatingsTime": "0001-01-01T00:00:00",
+    "BreakingChangeAlertVersionString": "",
+    "ConnectCount": 0
+  },
+  "PinnedTags": []
+}

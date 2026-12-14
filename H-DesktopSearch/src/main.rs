@@ -17,6 +17,7 @@ mod quick_bar;
 mod rename;
 mod ribbon;
 mod search;
+mod shell_icons;
 mod theme;
 mod util;
 mod walk;

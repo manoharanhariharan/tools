@@ -36,7 +36,12 @@ pub enum Content {
         truncated: bool,
     },
     Image(ImagePreview),
-    Binary(String),
+    /// Bytes this build cannot show: the file's kind (e.g. "PDF document") and a hex dump of the
+    /// first bytes, which the UI hides behind a disclosure.
+    Binary {
+        kind: &'static str,
+        dump: String,
+    },
     Directory {
         entries: Vec<(bool, String)>,
         total: usize,
@@ -389,7 +394,10 @@ impl Preview {
         };
         if buf.iter().take(8192).any(|&b| b == 0) {
             self.not_editable = Some("binary file".into());
-            return Content::Binary(hex_dump(&buf[..buf.len().min(4096)]));
+            return Content::Binary {
+                kind: binary_kind(&ext),
+                dump: hex_dump(&buf[..buf.len().min(4096)]),
+            };
         }
 
         let truncated = buf.len() > PREVIEW_BYTES;
@@ -908,6 +916,24 @@ fn load_dir(path: &Path, stale: &dyn Fn() -> bool) -> Content {
     Content::Directory { entries, total }
 }
 
+/// What a binary file with `ext` is, named the way its users name it.
+///
+/// The preview pane cannot show these formats, but calling a PDF a "PDF document" instead of a
+/// "Binary file" tells the reader why there is no text to show.
+fn binary_kind(ext: &str) -> &'static str {
+    match ext {
+        "pdf" => "PDF document",
+        "doc" | "docx" | "odt" | "rtf" => "Word document",
+        "xls" | "xlsx" | "ods" => "Spreadsheet",
+        "ppt" | "pptx" | "odp" => "Presentation",
+        "zip" | "7z" | "rar" | "tar" | "gz" | "bz2" | "xz" | "iso" | "cab" => "Archive",
+        "exe" | "msi" | "dll" | "sys" | "com" => "Program",
+        "mp4" | "mkv" | "avi" | "mov" | "wmv" | "webm" | "m4v" | "mpg" | "mpeg" | "flv" => "Video",
+        "mp3" | "wav" | "flac" | "aac" | "ogg" | "m4a" | "wma" | "opus" | "mid" | "midi" => "Audio",
+        _ => "Binary file",
+    }
+}
+
 /// Classic 16-bytes-per-row dump: offset, hex bytes, printable ASCII. Written straight into one
 /// string, without a temporary per byte.
 fn hex_dump(bytes: &[u8]) -> String {
@@ -939,6 +965,23 @@ fn hex_dump(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use std::time::SystemTime;
+
+    /// A binary preview names the file's kind, so a PDF reads as a PDF document instead of a
+    /// page of bytes.
+    #[test]
+    fn binary_previews_name_the_file_kind() {
+        assert_eq!(binary_kind("pdf"), "PDF document");
+        assert_eq!(binary_kind("docx"), "Word document");
+        assert_eq!(binary_kind("xlsx"), "Spreadsheet");
+        assert_eq!(binary_kind("pptx"), "Presentation");
+        assert_eq!(binary_kind("7z"), "Archive");
+        assert_eq!(binary_kind("exe"), "Program");
+        assert_eq!(binary_kind("mkv"), "Video");
+        assert_eq!(binary_kind("flac"), "Audio");
+        // Anything unrecognised still says what it is.
+        assert_eq!(binary_kind("dat"), "Binary file");
+        assert_eq!(binary_kind(""), "Binary file");
+    }
 
     /// Writes a fixture. The folder is shared by every run and each name belongs to one test, so
     /// a run overwrites the files of the last one instead of leaving a new folder behind.
@@ -1359,7 +1402,7 @@ mod tests {
     fn binary_and_images_are_not_editable() {
         let bin = temp("data.bin", &[0, 1, 2, 3, 255]);
         let p = Preview::load(&bin, false);
-        assert!(matches!(p.content, Content::Binary(_)));
+        assert!(matches!(p.content, Content::Binary { .. }));
         assert!(!p.can_edit());
         let img = temp("pic.png", &png(2, 2));
         let p = Preview::load(&img, false);

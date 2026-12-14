@@ -40,17 +40,24 @@ impl Tab {
 }
 
 /// Height of one large ribbon button.
-const BUTTON: Vec2 = Vec2::new(72.0, 56.0);
+const BUTTON: Vec2 = Vec2::new(76.0, 58.0);
 /// Width of a group's bottom title, drawn only for spacing.
 const GROUP_GAP: f32 = 6.0;
 /// Space between a ribbon button's edge and its label.
-const LABEL_MARGIN: f32 = 8.0;
+const LABEL_MARGIN: f32 = 6.0;
+/// The label font size.
+const LABEL_FONT: f32 = 10.0;
+/// Top of the first label line, measured from the button's top edge.
+const LABEL_TOP: f32 = 30.0;
+/// Height of one label line.
+const LABEL_LINE: f32 = 11.0;
 
 /// Draws the tab strip and remembers the picked tab. Returns whether the tab changed.
 pub fn tabs(ui: &mut egui::Ui, current: &mut Tab) -> bool {
     let mut picked = None;
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.spacing_mut().button_padding = Vec2::new(12.0, 4.0);
         for tab in Tab::ALL {
             let selected = *current == tab;
             let text = egui::RichText::new(tab.label())
@@ -158,7 +165,7 @@ pub fn group_gap(ui: &mut egui::Ui) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 58.0), Sense::hover());
     ui.painter().line_segment(
         [rect.center_top(), rect.center_bottom()],
-        Stroke::new(1.0, theme::border()),
+        Stroke::new(1.0, theme::grid()),
     );
     ui.add_space(GROUP_GAP);
 }
@@ -198,14 +205,16 @@ fn paint(ui: &egui::Ui, rect: Rect, response: &egui::Response, enabled: bool, on
 }
 
 fn paint_icon(ui: &egui::Ui, rect: Rect, icon: Icon, enabled: bool) {
+    // A disabled control is dimmed but still legible: at a glance the ribbon shows which
+    // commands exist, and a vanishing icon reads as a rendering fault.
     let color = if enabled {
         theme::accent()
     } else {
-        theme::faint()
+        theme::muted()
     };
     // A 20×20 box centred horizontally, with its top just under the button's top edge.
     let icon_rect = Rect::from_min_size(
-        rect.center_top() + Vec2::new(-10.0, 8.0),
+        rect.center_top() + Vec2::new(-10.0, 6.0),
         Vec2::new(20.0, 20.0),
     );
     icons::paint(ui.painter(), icon_rect, icon, color);
@@ -215,22 +224,76 @@ fn paint_label(ui: &egui::Ui, rect: Rect, label: &str, enabled: bool) {
     let color = if enabled {
         theme::text()
     } else {
-        theme::faint()
+        theme::muted()
     };
-    let text = elided(
-        ui,
-        label,
-        rect.width() - LABEL_MARGIN,
-        FontId::proportional(10.5),
-        color,
-    );
-    ui.painter().text(
-        rect.center_top() + Vec2::new(0.0, 34.0),
-        Align2::CENTER_TOP,
-        text,
-        FontId::proportional(10.5),
-        color,
-    );
+    let font = FontId::proportional(LABEL_FONT);
+    // Ribbon labels wrap onto a second line rather than being cut short, so a long command keeps
+    // its whole name, as in the ribbon this layout follows.
+    for (line, text) in wrapped(ui, label, rect.width() - LABEL_MARGIN, &font, color)
+        .iter()
+        .enumerate()
+    {
+        ui.painter().text(
+            rect.center_top() + Vec2::new(0.0, LABEL_TOP + line as f32 * LABEL_LINE),
+            Align2::CENTER_TOP,
+            text,
+            font.clone(),
+            color,
+        );
+    }
+}
+
+/// `text` split over at most two balanced lines, each elided to `max_width`.
+///
+/// A label that fits stays on one line. Otherwise it breaks at the space that leaves both lines
+/// closest in width, and only a line that is still too wide is shortened with `…`.
+fn wrapped(
+    ui: &egui::Ui,
+    text: &str,
+    max_width: f32,
+    font: &FontId,
+    color: Color32,
+) -> Vec<String> {
+    let width = |text: &str| {
+        ui.ctx()
+            .fonts_mut(|fonts| fonts.layout_no_wrap(text.to_owned(), font.clone(), color))
+            .size()
+            .x
+    };
+    if max_width <= 0.0 {
+        return vec![String::new()];
+    }
+    if width(text) <= max_width {
+        return vec![text.to_owned()];
+    }
+    let words: Vec<&str> = text.split(' ').filter(|w| !w.is_empty()).collect();
+    if words.len() < 2 {
+        return vec![elided(ui, text, max_width, font.clone(), color)];
+    }
+    let split = (1..words.len())
+        .map(|at| {
+            let first = width(&words[..at].join(" "));
+            let second = width(&words[at..].join(" "));
+            (first.max(second), at)
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map_or(1, |(_, at)| at);
+    vec![
+        elided(
+            ui,
+            &words[..split].join(" "),
+            max_width,
+            font.clone(),
+            color,
+        ),
+        elided(
+            ui,
+            &words[split..].join(" "),
+            max_width,
+            font.clone(),
+            color,
+        ),
+    ]
 }
 
 /// `text`, shortened with a trailing ellipsis until it fits `max_width`.
@@ -326,5 +389,65 @@ mod tests {
         assert_eq!(short, "Open");
         assert!(long.ends_with('…'), "{long}");
         assert!(measured <= limit, "{measured} > {limit}");
+    }
+
+    #[test]
+    fn short_labels_stay_on_one_line() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(800.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let mut observed = None;
+        let mut output = ctx.run_ui(input, |ui| {
+            let font = FontId::proportional(LABEL_FONT);
+            observed = Some(wrapped(ui, "Open", 60.0, &font, Color32::WHITE));
+        });
+        output.textures_delta.clear();
+        assert_eq!(observed.expect("the frame ran"), vec!["Open".to_owned()]);
+    }
+
+    #[test]
+    fn long_labels_wrap_onto_two_lines_that_both_fit() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(800.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let font = FontId::proportional(LABEL_FONT);
+        let mut observed = None;
+        let mut output = ctx.run_ui(input, |ui| {
+            let limit = BUTTON.x - LABEL_MARGIN;
+            let lines = wrapped(ui, "Open file location", limit, &font, Color32::WHITE);
+            let widths: Vec<f32> = lines
+                .iter()
+                .map(|line| {
+                    ui.ctx()
+                        .fonts_mut(|fonts| {
+                            fonts.layout_no_wrap(line.clone(), font.clone(), Color32::WHITE)
+                        })
+                        .size()
+                        .x
+                })
+                .collect();
+            observed = Some((lines, widths, limit));
+        });
+        output.textures_delta.clear();
+        let (lines, widths, limit) = observed.expect("the frame ran");
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines.join(" "), "Open file location");
+        for width in widths {
+            assert!(width <= limit, "{width} > {limit}");
+        }
+        assert!(
+            !lines.iter().any(|line| line.ends_with('…')),
+            "the whole label is shown: {lines:?}"
+        );
     }
 }

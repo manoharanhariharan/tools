@@ -16,6 +16,7 @@ use crate::quick_bar::{self, QuickBar};
 use crate::rename::{self, RenamePlan};
 use crate::ribbon::{self, Tab};
 use crate::search::{Hit, SearchOptions, Searcher, Sort, find_row};
+use crate::shell_icons::ShellIcons;
 use crate::theme::{self, ThemeMode};
 use crate::util::{
     TICKS_PER_SEC, format_filetime, format_size, fs_path, group_digits, local_offset, now_filetime,
@@ -52,6 +53,14 @@ const KEY_RIGHT_TAB: &str = "right_tab";
 const KEY_AUTO_UNIT: &str = "automatic_unit";
 const KEY_TIME_FORMAT: &str = "time_format";
 const KEY_SAVED_SEARCHES: &str = "saved_searches";
+
+/// Environment variable naming a PNG for one rendered frame (a developer aid for UI checks).
+const SCREENSHOT_VAR: &str = "HDS_SCREENSHOT";
+/// The frame the first screenshot is taken on, after the panels have settled.
+const SCREENSHOT_FRAME: u32 = 4;
+/// How often the screenshot is refreshed while [`SCREENSHOT_VAR`] is set: every 20 frames, which
+/// is about five seconds.
+const SCREENSHOT_EVERY: u32 = 20;
 /// How long the content box waits after the last keystroke before reading files.
 const CONTENT_DEBOUNCE: Duration = Duration::from_millis(300);
 /// The most rows Copy path, Delete and Bulk rename accept at once; beyond this the selection is
@@ -385,8 +394,8 @@ impl ColumnKind {
 
     fn width(self) -> (f32, f32) {
         match self {
-            ColumnKind::Name => (260.0, 90.0),
-            ColumnKind::Folder => (360.0, 90.0),
+            ColumnKind::Name => (300.0, 120.0),
+            ColumnKind::Folder => (360.0, 120.0),
             ColumnKind::Size => (95.0, 60.0),
             ColumnKind::Modified => (140.0, 80.0),
             ColumnKind::Extension => (90.0, 60.0),
@@ -680,6 +689,12 @@ pub struct HDesktopSearchApp {
     show_preview: bool,
     preview: Option<Preview>,
     preview_loader: PreviewLoader,
+    /// Explorer's own icons, drawn once per extension and reused by every result row.
+    shell_icons: ShellIcons,
+    /// Frames drawn so far, for the `HDS_SCREENSHOT` aid.
+    frames: u32,
+    /// Where `HDS_SCREENSHOT` asks for one frame to be written.
+    debug_screenshot: Option<String>,
     preview_request: Option<PathBuf>,
     edit_when_ready: bool,
     pending: Option<Pending>,
@@ -896,6 +911,11 @@ impl HDesktopSearchApp {
             show_preview,
             preview: None,
             preview_loader,
+            shell_icons: ShellIcons::default(),
+            frames: 0,
+            debug_screenshot: std::env::var(SCREENSHOT_VAR)
+                .ok()
+                .filter(|p| !p.trim().is_empty()),
             preview_request: None,
             edit_when_ready: false,
             pending: None,
@@ -3197,88 +3217,113 @@ impl HDesktopSearchApp {
 
     fn search_bar(&mut self, ui: &mut egui::Ui) {
         ui.add_space(6.0);
-        // The name search, with its matching options at the right end of the box.
+        // The name search: a framed box that holds the magnifier, the field and its matching
+        // toggles, so the row reads as one control instead of loose parts.
         ui.horizontal(|ui| {
-            let (magnifier, _) =
-                ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
-            icons::paint(ui.painter(), magnifier, Icon::Content, theme::accent());
-            let toggles = 100.0;
-            let width = (ui.available_width() - toggles).max(120.0);
-            let response = ui.add_sized(
-                [width, 28.0],
-                egui::TextEdit::singleline(&mut self.query)
-                    .id(egui::Id::unique(SEARCH_BOX_ID))
-                    .hint_text(
-                        "Search everything…   e.g.  report ext:pdf   *.rs   size:>100mb   dm:today   folder:src",
-                    )
-                    .font(egui::TextStyle::Body)
-                    .align(egui::Align2::LEFT_CENTER),
-            );
-            if self.focus_search {
-                response.request_focus();
-                self.focus_search = false;
-            }
-            let mut changed = response.changed();
-            let mut toggle = |on: &mut bool, label: &str, tip: &str| {
-                let response = ui
-                    .selectable_label(*on, RichText::new(label).monospace())
-                    .on_hover_text(tip);
-                if response.clicked() {
-                    *on = !*on;
-                    changed = true;
-                }
-            };
-            toggle(&mut self.options.regex, ".*", "Regular expression");
-            toggle(&mut self.options.match_path, "\\", "Match full path");
-            toggle(&mut self.options.match_case, "Aa", "Match case");
-            if changed {
-                self.options_changed();
-            }
+            egui::Frame::new()
+                .fill(theme::input())
+                .stroke(Stroke::new(1.0, theme::grid()))
+                .corner_radius(3)
+                .inner_margin(egui::Margin::symmetric(6, 2))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let (magnifier, _) = ui
+                            .allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                        icons::paint(ui.painter(), magnifier, Icon::Search, theme::accent());
+                        let toggles = 3.0 * 26.0 + 4.0 * ui.spacing().item_spacing.x;
+                        let width = (ui.available_width() - toggles).max(120.0);
+                        let response = ui.add_sized(
+                            [width, 24.0],
+                            egui::TextEdit::singleline(&mut self.query)
+                                .id(egui::Id::unique(SEARCH_BOX_ID))
+                                .frame(egui::Frame::NONE)
+                                .hint_text(
+                                    "Search everything.   e.g.  report ext:pdf   *.rs   size:>100mb   dm:today   folder:src",
+                                )
+                                .font(egui::TextStyle::Body)
+                                .align(egui::Align2::LEFT_CENTER),
+                        );
+                        if self.focus_search {
+                            response.request_focus();
+                            self.focus_search = false;
+                        }
+                        let mut changed = response.changed();
+                        let mut toggle = |on: &mut bool, label: &str, tip: &str| {
+                            let response = ui
+                                .add(
+                                    egui::Button::new(RichText::new(label).monospace())
+                                        .selected(*on)
+                                        .min_size(egui::vec2(26.0, 22.0)),
+                                )
+                                .on_hover_text(tip);
+                            if response.clicked() {
+                                *on = !*on;
+                                changed = true;
+                            }
+                        };
+                        toggle(&mut self.options.regex, ".*", "Regular expression");
+                        toggle(&mut self.options.match_path, "\\", "Match the whole path");
+                        toggle(&mut self.options.match_case, "Aa", "Match case");
+                        if changed {
+                            self.options_changed();
+                        }
+                    });
+                });
         });
-        // Content search: reads the files of the results above.
+        // Content search reads the files of the results above; it is a field of the same shape.
         ui.horizontal(|ui| {
-            let (content_icon, _) =
-                ui.allocate_exact_size(egui::vec2(15.0, 15.0), egui::Sense::hover());
-            icons::paint(ui.painter(), content_icon, Icon::Text, theme::muted());
-            let width = (ui.available_width() - 300.0).max(140.0);
-            let response = ui.add_sized(
-                [width, 26.0],
-                egui::TextEdit::singleline(&mut self.content_query)
-                    .id(egui::Id::unique(CONTENT_BOX_ID))
-                    .hint_text("Search for file content")
-                    .font(egui::TextStyle::Body)
-                    .align(egui::Align2::LEFT_CENTER),
-            );
-            if self.focus_content {
-                response.request_focus();
-                self.focus_content = false;
-            }
-            if response.changed() {
-                if self.content_query.trim().is_empty() {
-                    self.content.clear();
-                    self.content_due = None;
-                } else {
-                    self.show_preview = true;
-                    self.right_tab = RightTab::Content;
-                    self.schedule_content();
-                }
-            }
-            if self.content.running {
-                ui.spinner();
-                ui.weak(format!(
-                    "{} of {} files",
-                    group_digits(self.content.scanned),
-                    group_digits(self.content.total)
-                ));
-            } else if !self.content.query.is_empty() {
-                ui.weak(format!(
-                    "{} files · {} lines",
-                    group_digits(self.content.matched_files),
-                    group_digits(self.content.matched_lines)
-                ));
-            } else {
-                ui.weak(format!("in {} results", group_digits(self.hits.len())));
-            }
+            egui::Frame::new()
+                .fill(theme::input())
+                .stroke(Stroke::new(1.0, theme::grid()))
+                .corner_radius(3)
+                .inner_margin(egui::Margin::symmetric(6, 2))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let (content_icon, _) =
+                            ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                        icons::paint(ui.painter(), content_icon, Icon::Search, theme::muted());
+                        let width = (ui.available_width() - 170.0).max(160.0);
+                        let response = ui.add_sized(
+                            [width, 24.0],
+                            egui::TextEdit::singleline(&mut self.content_query)
+                                .id(egui::Id::unique(CONTENT_BOX_ID))
+                                .frame(egui::Frame::NONE)
+                                .hint_text("Search for file content")
+                                .font(egui::TextStyle::Body)
+                                .align(egui::Align2::LEFT_CENTER),
+                        );
+                        if self.focus_content {
+                            response.request_focus();
+                            self.focus_content = false;
+                        }
+                        if response.changed() {
+                            if self.content_query.trim().is_empty() {
+                                self.content.clear();
+                                self.content_due = None;
+                            } else {
+                                self.show_preview = true;
+                                self.right_tab = RightTab::Content;
+                                self.schedule_content();
+                            }
+                        }
+                        if self.content.running {
+                            ui.spinner();
+                            ui.weak(format!(
+                                "{} of {} files",
+                                group_digits(self.content.scanned),
+                                group_digits(self.content.total)
+                            ));
+                        } else if !self.content.query.is_empty() {
+                            ui.weak(format!(
+                                "{} files - {} lines",
+                                group_digits(self.content.matched_files),
+                                group_digits(self.content.matched_lines)
+                            ));
+                        } else {
+                            ui.weak(format!("in {} results", group_digits(self.hits.len())));
+                        }
+                    });
+                });
         });
         if let Some(err) = &self.content.error {
             ui.colored_label(
@@ -3536,9 +3581,10 @@ impl HDesktopSearchApp {
             .sense(egui::Sense::click())
             .cell_layout(Layout::left_to_right(Align::Center))
             .min_scrolled_height(0.0);
+        let flex = flex_column(&columns);
         for (position, kind) in columns.iter().enumerate() {
             let (width, least) = kind.width();
-            let column = if position + 1 == columns.len() {
+            let column = if position == flex {
                 Column::remainder().at_least(least)
             } else {
                 Column::initial(width).at_least(least).clip(true)
@@ -3555,20 +3601,22 @@ impl HDesktopSearchApp {
         let sort = self.sort;
         table
             .header(24.0, |mut header| {
-                for kind in &columns {
+                for (position, kind) in columns.iter().enumerate() {
                     header.col(|ui| {
-                        // A flat, bordered header band: the table reads as a grid rather than a
+                        // A flat, ruled header band: the table reads as a grid rather than a
                         // floating list.
                         let cell = ui.max_rect();
                         ui.painter().rect_filled(cell, 0.0, theme::panel_2());
                         ui.painter().line_segment(
                             [cell.left_bottom(), cell.right_bottom()],
-                            Stroke::new(1.0, theme::border()),
+                            Stroke::new(1.0, theme::grid()),
                         );
-                        ui.painter().line_segment(
-                            [cell.right_top(), cell.right_bottom()],
-                            Stroke::new(1.0, theme::border_light()),
-                        );
+                        if position + 1 < columns.len() {
+                            ui.painter().line_segment(
+                                [cell.right_top(), cell.right_bottom()],
+                                Stroke::new(1.0, theme::grid()),
+                            );
+                        }
                         let text = RichText::new(kind.label()).strong();
                         match kind.sort_key() {
                             Some(key) => {
@@ -3612,78 +3660,116 @@ impl HDesktopSearchApp {
                     let dim = e.attrs & (ATTR_HIDDEN | ATTR_SYSTEM) != 0;
                     let name = v.name(hit.idx);
 
-                    for kind in &columns {
-                        row.col(|ui| match kind {
-                            ColumnKind::Name => {
-                                let (icon_rect, _) = ui.allocate_exact_size(
-                                    egui::vec2(14.0, 14.0),
-                                    egui::Sense::hover(),
+                    for (position, kind) in columns.iter().enumerate() {
+                        row.col(|ui| {
+                            // The same rule as the header's, so each column reads down the list
+                            // as one grid line.
+                            if position + 1 < columns.len() {
+                                let cell = ui.max_rect();
+                                ui.painter().line_segment(
+                                    [cell.right_top(), cell.right_bottom()],
+                                    Stroke::new(1.0, theme::grid()),
                                 );
-                                let icon_color = if dim { weak } else { theme::accent() };
-                                icons::paint(
-                                    ui.painter(),
-                                    icon_rect,
-                                    icons::for_file(name, e.is_dir()),
-                                    icon_color,
-                                );
-                                ui.add_space(2.0);
-                                let mut text = RichText::new(name);
-                                if dim {
-                                    text = text.color(weak);
+                            }
+                            match kind {
+                                ColumnKind::Name => {
+                                    let (mut icon_rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(16.0, 16.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    // Shell icons are bitmaps: on a half-pixel boundary they are
+                                    // resampled and go soft, so the box is snapped to whole
+                                    // points before the texture is drawn into it.
+                                    icon_rect = egui::Rect::from_min_size(
+                                        icon_rect.min.round(),
+                                        icon_rect.size(),
+                                    );
+                                    // Explorer's own icon, so a PDF looks like a PDF and a folder
+                                    // looks like a folder; the vector mark is only a fallback.
+                                    match self.shell_icons.get(ctx, name, e.is_dir()) {
+                                        Some(texture) => {
+                                            ui.painter().image(
+                                                texture.id(),
+                                                icon_rect,
+                                                egui::Rect::from_min_max(
+                                                    egui::Pos2::ZERO,
+                                                    egui::Pos2::new(1.0, 1.0),
+                                                ),
+                                                Color32::WHITE,
+                                            );
+                                        }
+                                        None => {
+                                            let icon_color =
+                                                if dim { weak } else { theme::accent() };
+                                            icons::paint(
+                                                ui.painter(),
+                                                icon_rect.shrink(1.0),
+                                                icons::for_file(name, e.is_dir()),
+                                                icon_color,
+                                            );
+                                        }
+                                    }
+                                    ui.add_space(4.0);
+                                    let mut text = RichText::new(name);
+                                    if dim {
+                                        text = text.color(weak);
+                                    }
+                                    ui.add(egui::Label::new(text).truncate().selectable(false));
                                 }
-                                ui.add(egui::Label::new(text).truncate().selectable(false));
-                            }
-                            ColumnKind::Folder => {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(v.parent_path(hit.idx)).color(weak),
-                                    )
-                                    .truncate()
-                                    .selectable(false),
-                                );
-                            }
-                            ColumnKind::Size => {
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ColumnKind::Folder => {
                                     ui.add(
-                                        egui::Label::new(size_text(e.size, self.auto_unit))
+                                        egui::Label::new(
+                                            RichText::new(v.parent_path(hit.idx)).color(weak),
+                                        )
+                                        .truncate()
+                                        .selectable(false),
+                                    );
+                                }
+                                ColumnKind::Size => {
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.add(
+                                            egui::Label::new(size_text(e.size, self.auto_unit))
+                                                .selectable(false),
+                                        );
+                                    });
+                                }
+                                ColumnKind::Modified => {
+                                    ui.add(
+                                        egui::Label::new(time_text(
+                                            e.mtime,
+                                            self.tz_offset,
+                                            self.time_format,
+                                        ))
+                                        .selectable(false),
+                                    );
+                                }
+                                ColumnKind::Extension => {
+                                    let extension = if e.is_dir() {
+                                        "—".to_string()
+                                    } else {
+                                        match name.rsplit_once('.') {
+                                            Some((stem, ext))
+                                                if !stem.is_empty() && !ext.is_empty() =>
+                                            {
+                                                ext.to_lowercase()
+                                            }
+                                            _ => "—".to_string(),
+                                        }
+                                    };
+                                    ui.add(egui::Label::new(extension).selectable(false));
+                                }
+                                ColumnKind::Attributes => {
+                                    ui.add(
+                                        egui::Label::new(attributes_text(e.attrs))
                                             .selectable(false),
                                     );
-                                });
-                            }
-                            ColumnKind::Modified => {
-                                ui.add(
-                                    egui::Label::new(time_text(
-                                        e.mtime,
-                                        self.tz_offset,
-                                        self.time_format,
-                                    ))
-                                    .selectable(false),
-                                );
-                            }
-                            ColumnKind::Extension => {
-                                let extension = if e.is_dir() {
-                                    "—".to_string()
-                                } else {
-                                    match name.rsplit_once('.') {
-                                        Some((stem, ext))
-                                            if !stem.is_empty() && !ext.is_empty() =>
-                                        {
-                                            ext.to_lowercase()
-                                        }
-                                        _ => "—".to_string(),
-                                    }
-                                };
-                                ui.add(egui::Label::new(extension).selectable(false));
-                            }
-                            ColumnKind::Attributes => {
-                                ui.add(
-                                    egui::Label::new(attributes_text(e.attrs)).selectable(false),
-                                );
-                            }
-                            ColumnKind::Kind => {
-                                ui.add(
-                                    egui::Label::new(kind_text(name, e.is_dir())).selectable(false),
-                                );
+                                }
+                                ColumnKind::Kind => {
+                                    ui.add(
+                                        egui::Label::new(kind_text(name, e.is_dir()))
+                                            .selectable(false),
+                                    );
+                                }
                             }
                         });
                     }
@@ -4905,6 +4991,18 @@ fn attributes_text(attrs: u32) -> String {
 }
 
 /// The type shown in the "Type" column: "File folder" or "<EXT> File".
+/// The index of the column that absorbs the table's free width.
+///
+/// The folder path flexes: names keep a readable width of their own, and the fixed columns to
+/// their right are never pushed off the edge. A table without a path column flexes its last
+/// column, and an empty table has nothing to flex.
+fn flex_column(columns: &[ColumnKind]) -> usize {
+    columns
+        .iter()
+        .position(|kind| *kind == ColumnKind::Folder)
+        .unwrap_or_else(|| columns.len().saturating_sub(1))
+}
+
 fn kind_text(name: &str, is_dir: bool) -> String {
     if is_dir {
         return "File folder".to_string();
@@ -4941,6 +5039,19 @@ fn highlighted_snippet(ui: &mut egui::Ui, snippet: &str, start: usize, len: usiz
             ui.label(RichText::new(after).monospace().color(theme::muted()));
         }
     });
+}
+
+/// Writes a rendered frame as a PNG (`HDS_SCREENSHOT`).
+fn save_png(path: &str, image: &egui::ColorImage) -> std::io::Result<()> {
+    let [width, height] = image.size;
+    let mut bytes = Vec::with_capacity(width * height * 4);
+    for pixel in &image.pixels {
+        bytes.extend_from_slice(&pixel.to_array());
+    }
+    let rgba = image::RgbaImage::from_raw(width as u32, height as u32, bytes)
+        .ok_or_else(|| std::io::Error::other("the frame's size does not match its pixels"))?;
+    rgba.save(path)
+        .map_err(|error| std::io::Error::other(error.to_string()))
 }
 
 fn show_content(ui: &mut egui::Ui, content: &mut Content) {
@@ -4980,11 +5091,35 @@ fn show_content(ui: &mut egui::Ui, content: &mut Content) {
                 });
             }
         }
-        Content::Binary(dump) => {
-            ui.weak("Binary file");
-            egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
-                ui.add(egui::Label::new(RichText::new(dump).monospace()).extend());
-            });
+        Content::Binary { kind, dump } => {
+            ui.add_space(10.0);
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(52.0, 52.0), egui::Sense::hover());
+            ui.painter()
+                .circle_filled(rect.center(), 26.0, theme::accent_dim());
+            icons::paint(
+                ui.painter(),
+                rect.shrink(13.0),
+                Icon::Document,
+                theme::accent(),
+            );
+            ui.add_space(10.0);
+            ui.label(RichText::new(*kind).strong().size(15.0));
+            ui.label(
+                RichText::new(
+                    "This build shows text, images and folders here. Open the file to see it in \
+                     its own application.",
+                )
+                .color(theme::muted()),
+            );
+            ui.add_space(8.0);
+            // The bytes are still there for whoever needs them, but they are not the preview.
+            egui::CollapsingHeader::new("Show the first bytes as a hex dump")
+                .default_open(false)
+                .show(ui, |ui| {
+                    egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+                        ui.add(egui::Label::new(RichText::new(dump).monospace()).extend());
+                    });
+                });
         }
         Content::Directory { entries, total } => {
             ui.weak(format!("{} items", group_digits(*total)));
@@ -5017,13 +5152,13 @@ fn show_content(ui: &mut egui::Ui, content: &mut Content) {
 }
 
 fn app_mark(ui: &mut egui::Ui) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, 8.0, theme::accent());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 7.0, theme::accent());
     ui.painter().text(
         rect.center(),
         Align2::CENTER_CENTER,
         "H",
-        FontId::proportional(17.0),
+        FontId::proportional(15.0),
         theme::on_accent(),
     );
 }
@@ -5224,6 +5359,26 @@ impl eframe::App for HDesktopSearchApp {
         self.editor_confirm_modal(&ctx);
         self.close_notice_modal(&ctx);
         self.show_dialogs(&ctx);
+
+        // Developer aid: `HDS_SCREENSHOT=<path>` writes a rendered frame to that PNG every
+        // `SCREENSHOT_EVERY` frames. It needs no desktop access, so it also works when the screen
+        // is locked.
+        self.frames = self.frames.saturating_add(1);
+        if self.debug_screenshot.is_some() {
+            // The aid asks for frames, so keep them coming even while the app sits idle.
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+        if self.frames >= SCREENSHOT_FRAME
+            && self.frames.is_multiple_of(SCREENSHOT_EVERY)
+            && let Some(path) = self.debug_screenshot.clone()
+        {
+            ctx.request_screenshot(move |image| {
+                if let Err(error) = save_png(&path, &image) {
+                    eprintln!("HDS_SCREENSHOT: {path}: {error}");
+                }
+            });
+            ctx.request_repaint();
+        }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -5613,6 +5768,19 @@ mod tests {
         assert!(!header_compact(COMPACT_HEADER_WIDTH));
         assert!(header_compact(COMPACT_HEADER_WIDTH - 1.0));
         assert!(header_compact(640.0), "the minimum window width is compact");
+    }
+
+    /// The folder path is what grows with the window, so the name keeps a workable width and
+    /// the columns after the path are never pushed off the right edge.
+    #[test]
+    fn the_folder_path_column_absorbs_the_extra_width() {
+        use ColumnKind::{Folder, Modified, Name, Size};
+        assert_eq!(flex_column(&[Name, Folder, Size, Modified]), 1);
+        // Without a path column the last one flexes, so the table still fills its width.
+        assert_eq!(flex_column(&[Name, Size, Modified]), 2);
+        // A single column is the flexible one, and an empty table has nothing to flex.
+        assert_eq!(flex_column(&[Name]), 0);
+        assert_eq!(flex_column(&[]), 0);
     }
 
     /// The header panel must size itself to its row, not to the window. A centred right-to-left

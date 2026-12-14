@@ -22,6 +22,7 @@ pub enum Icon {
     FolderFile,
     Filter,
     Content,
+    Search,
     Refresh,
     Zip,
     NewFile,
@@ -115,6 +116,7 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::FolderFile => folder_file(painter, rect, color),
         Icon::Filter => filter(painter, rect, color),
         Icon::Content => content(painter, rect, color),
+        Icon::Search => search(painter, rect, color),
         Icon::Refresh => refresh(painter, rect, color),
         Icon::Zip => zip(painter, rect, color),
         Icon::NewFile => new_file(painter, rect, color),
@@ -292,6 +294,14 @@ fn filter(painter: &egui::Painter, rect: Rect, color: Color32) {
         ],
         color,
     );
+}
+
+/// A magnifying glass: the mark every search field carries.
+fn search(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let centre = at(rect, 0.42, 0.40);
+    let radius = unit(rect) * 0.26;
+    painter.circle_stroke(centre, radius, Stroke::new(WIDTH, color));
+    line(painter, rect, (0.61, 0.61), (0.85, 0.85), color);
 }
 
 fn content(painter: &egui::Painter, rect: Rect, color: Color32) {

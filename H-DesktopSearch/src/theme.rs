@@ -399,6 +399,14 @@ pub fn border_light() -> Color32 {
     alpha(colors().background_text, if dark() { 0.36 } else { 0.26 })
 }
 
+/// Rules between the columns of the results table.
+///
+/// Darker than [`border`]: without a visible rule the columns run together and the list reads as
+/// floating text instead of a grid.
+pub fn grid() -> Color32 {
+    alpha(colors().background_text, if dark() { 0.40 } else { 0.24 })
+}
+
 pub fn text() -> Color32 {
     colors().background_text
 }
