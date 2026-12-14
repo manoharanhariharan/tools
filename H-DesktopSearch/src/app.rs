@@ -7,6 +7,7 @@ use crate::dialogs::{
 };
 use crate::export;
 use crate::hotkey::{self, Background, BarSignals, DEFAULT_HOTKEY, Hotkey};
+use crate::icons::{self, Icon};
 use crate::index::{ATTR_HIDDEN, ATTR_SYSTEM, Index, SortKey, Source, data_dir};
 use crate::indexer::{Drive, IndexEvent, Indexer, Phase, fixed_drives};
 use crate::mft_helper::MftHelper;
@@ -2529,7 +2530,7 @@ impl HDesktopSearchApp {
         ribbon::group(ui, "File filters", |ui| {
             if ribbon::toggle(
                 ui,
-                "🗋",
+                Icon::Document,
                 "Include files",
                 self.include_files,
                 true,
@@ -2543,7 +2544,7 @@ impl HDesktopSearchApp {
             }
             if ribbon::toggle(
                 ui,
-                "🗀",
+                Icon::Folder,
                 "Include folders",
                 self.include_folders,
                 true,
@@ -2557,7 +2558,7 @@ impl HDesktopSearchApp {
             }
             if ribbon::button(
                 ui,
-                "＋",
+                Icon::Filter,
                 "File types",
                 true,
                 "Keep only the file types you pick",
@@ -2569,7 +2570,7 @@ impl HDesktopSearchApp {
         ribbon::group(ui, "Search", |ui| {
             if ribbon::button(
                 ui,
-                "⌕",
+                Icon::Content,
                 "Content",
                 true,
                 "Search inside the files of the current results",
@@ -2580,27 +2581,21 @@ impl HDesktopSearchApp {
                     self.show_preview = true;
                 }
             }
-            if ribbon::button(ui, "↻", "Rescan", true, "Re-index everything (F5)") {
+            if ribbon::button(
+                ui,
+                Icon::Refresh,
+                "Rescan",
+                true,
+                "Re-index everything (F5)",
+            ) {
                 self.rescan();
             }
-            ribbon::pro(
-                ui,
-                "🗜",
-                "Search in ZIPs",
-                "Searching inside ZIP archives is not part of this build.",
-            );
-            ribbon::pro(
-                ui,
-                "🕒",
-                "New files",
-                "This build indexes at startup and on request rather than watching for new files.",
-            );
         });
         ribbon::group_gap(ui);
         ribbon::group(ui, "Date filters", |ui| {
             let picked = ribbon::menu_button(
                 ui,
-                "▤",
+                Icon::Calendar,
                 "Date modified",
                 "Add a last-modified filter to the search",
                 |ui| {
@@ -2628,24 +2623,12 @@ impl HDesktopSearchApp {
                     self.add_query_term(term);
                 }
             }
-            ribbon::pro(
-                ui,
-                "▤",
-                "Date accessed",
-                "The index keeps last-modified times only.",
-            );
-            ribbon::pro(
-                ui,
-                "▤",
-                "Date created",
-                "The index keeps last-modified times only.",
-            );
         });
         ribbon::group_gap(ui);
         ribbon::group(ui, "Size filters", |ui| {
             let picked = ribbon::menu_button(
                 ui,
-                "▥",
+                Icon::Size,
                 "File size",
                 "Add a size filter to the search",
                 |ui| {
@@ -2679,7 +2662,7 @@ impl HDesktopSearchApp {
             let editing = self.preview.as_ref().is_some_and(|p| p.editing);
             if ribbon::toggle(
                 ui,
-                "▤",
+                Icon::Panel,
                 "Preview pane",
                 self.show_preview,
                 !editing,
@@ -2695,9 +2678,9 @@ impl HDesktopSearchApp {
         });
         ribbon::group_gap(ui);
         ribbon::group(ui, "My searches", |ui| {
-            if ribbon::pro_live(
+            if ribbon::button(
                 ui,
-                "＋",
+                Icon::Star,
                 "Save search",
                 !self.query.trim().is_empty(),
                 "Remember the current search under a name",
@@ -2710,7 +2693,7 @@ impl HDesktopSearchApp {
                 ));
             }
             let picked =
-                ribbon::menu_button(ui, "★", "My searches", "Load a saved search", |ui| {
+                ribbon::menu_button(ui, Icon::Star, "My searches", "Load a saved search", |ui| {
                     if self.saved_searches.is_empty() {
                         ui.weak("No saved searches yet.");
                         return None;
@@ -2747,7 +2730,7 @@ impl HDesktopSearchApp {
         ribbon::group(ui, "Tools", |ui| {
             if ribbon::button(
                 ui,
-                "⚙",
+                Icon::Gear,
                 "Settings",
                 true,
                 "Drives, folders, themes, quick search and the index cache",
@@ -2756,7 +2739,7 @@ impl HDesktopSearchApp {
             }
             if ribbon::button(
                 ui,
-                "?",
+                Icon::Question,
                 "Central index",
                 true,
                 "How the index is built and where it is cached",
@@ -2771,12 +2754,18 @@ impl HDesktopSearchApp {
         let has = self.selected_row.is_some() || self.selected_count > 0;
         let selected = self.selected_count;
         ribbon::group(ui, "Open", |ui| {
-            if ribbon::button(ui, "▶", "Open", has, "Open the selected item (Enter)") {
+            if ribbon::button(
+                ui,
+                Icon::Open,
+                "Open",
+                has,
+                "Open the selected item (Enter)",
+            ) {
                 self.run_action(RowAction::Open, ctx);
             }
             if ribbon::button(
                 ui,
-                "🗀",
+                Icon::Folder,
                 "Open file location",
                 has && cfg!(windows),
                 "Show the item in its folder (Ctrl+Enter)",
@@ -2785,7 +2774,7 @@ impl HDesktopSearchApp {
             }
             if ribbon::button(
                 ui,
-                "▤",
+                Icon::Panel,
                 "Properties",
                 has && cfg!(windows),
                 "Windows file properties (Alt+Enter)",
@@ -2797,14 +2786,14 @@ impl HDesktopSearchApp {
         ribbon::group(ui, "Clipboard", |ui| {
             if ribbon::button(
                 ui,
-                "⧉",
+                Icon::Copy,
                 "Copy path",
                 has,
                 "Copy the full path of every selected file (Ctrl+Shift+C)",
             ) {
                 self.run_action(RowAction::CopyPath, ctx);
             }
-            if ribbon::button(ui, "⧉", "Copy name", has, "Copy the file name") {
+            if ribbon::button(ui, Icon::Copy, "Copy name", has, "Copy the file name") {
                 self.run_action(RowAction::CopyName, ctx);
             }
         });
@@ -2812,16 +2801,16 @@ impl HDesktopSearchApp {
         ribbon::group(ui, "Organize", |ui| {
             if ribbon::button(
                 ui,
-                "✕",
+                Icon::Delete,
                 "Delete",
                 has,
                 "Delete the selected items after one confirmation (Del)",
             ) {
                 self.run_action(RowAction::Delete, ctx);
             }
-            if ribbon::pro_live(
+            if ribbon::button(
                 ui,
-                "✎",
+                Icon::Rename,
                 "Bulk rename",
                 has,
                 "Find and replace text in the names of the selected files",
@@ -2832,15 +2821,27 @@ impl HDesktopSearchApp {
         ribbon::group_gap(ui);
         ribbon::group(ui, "Select", |ui| {
             let any = !self.hits.is_empty();
-            if ribbon::button(ui, "✔", "Select all", any, "Select every result (Ctrl+A)") {
+            if ribbon::button(
+                ui,
+                Icon::SelectAll,
+                "Select all",
+                any,
+                "Select every result (Ctrl+A)",
+            ) {
                 self.select_all_rows();
             }
-            if ribbon::button(ui, "✕", "Select none", selected > 0, "Clear the selection") {
+            if ribbon::button(
+                ui,
+                Icon::SelectNone,
+                "Select none",
+                selected > 0,
+                "Clear the selection",
+            ) {
                 self.select_no_rows();
             }
             if ribbon::button(
                 ui,
-                "⇄",
+                Icon::SelectAll,
                 "Invert selection",
                 any,
                 "Select what is not selected",
@@ -2852,7 +2853,7 @@ impl HDesktopSearchApp {
         ribbon::group(ui, "Export", |ui| {
             if ribbon::button(
                 ui,
-                "⤓",
+                Icon::Export,
                 "Export",
                 !self.hits.is_empty(),
                 "Write the current results as CSV",
@@ -2861,7 +2862,7 @@ impl HDesktopSearchApp {
             }
             if ribbon::button(
                 ui,
-                "🖶",
+                Icon::Print,
                 "Print list",
                 !self.hits.is_empty(),
                 "Open a printable page of the current results",
@@ -2883,7 +2884,7 @@ impl HDesktopSearchApp {
         ribbon::group(ui, "Unit", |ui| {
             if ribbon::toggle(
                 ui,
-                "▥",
+                Icon::Size,
                 "Automatic unit",
                 self.auto_unit,
                 true,
@@ -2896,7 +2897,7 @@ impl HDesktopSearchApp {
         ribbon::group(ui, "Date and time", |ui| {
             let picked = ribbon::menu_button(
                 ui,
-                "▤",
+                Icon::Calendar,
                 "Date format",
                 "How last-modified times are written",
                 |ui| {
@@ -2920,8 +2921,12 @@ impl HDesktopSearchApp {
         });
         ribbon::group_gap(ui);
         ribbon::group(ui, "Font size", |ui| {
-            let picked =
-                ribbon::menu_button(ui, "A", "Font size", "Scale the whole window", |ui| {
+            let picked = ribbon::menu_button(
+                ui,
+                Icon::Size,
+                "Font size",
+                "Scale the whole window",
+                |ui| {
                     let mut picked = None;
                     for percent in [90, 100, 110, 125, 150] {
                         let current = (ctx.zoom_factor() * 100.0).round() as i32;
@@ -2934,8 +2939,9 @@ impl HDesktopSearchApp {
                         }
                     }
                     picked
-                })
-                .flatten();
+                },
+            )
+            .flatten();
             if let Some(percent) = picked {
                 ctx.set_zoom_factor(percent as f32 / 100.0);
             }
@@ -2944,7 +2950,7 @@ impl HDesktopSearchApp {
         ribbon::group(ui, "Visible columns", |ui| {
             let _ = ribbon::menu_button(
                 ui,
-                "▦",
+                Icon::Panel,
                 "Visible columns",
                 "Choose the columns of the result list",
                 |ui| {
@@ -2967,7 +2973,7 @@ impl HDesktopSearchApp {
             let editing = self.preview.as_ref().is_some_and(|p| p.editing);
             if ribbon::toggle(
                 ui,
-                "▤",
+                Icon::Panel,
                 "Preview pane",
                 self.show_preview && self.right_tab == RightTab::Preview,
                 !editing,
@@ -2983,7 +2989,7 @@ impl HDesktopSearchApp {
             }
             if ribbon::toggle(
                 ui,
-                "⌕",
+                Icon::Content,
                 "Content results",
                 self.show_preview && self.right_tab == RightTab::Content,
                 true,
@@ -2995,11 +3001,23 @@ impl HDesktopSearchApp {
         });
         ribbon::group_gap(ui);
         ribbon::group(ui, "Sort", |ui| {
-            if ribbon::button(ui, "⏶", "Ascending", true, "Sort in ascending order") {
+            if ribbon::button(
+                ui,
+                Icon::Ascending,
+                "Ascending",
+                true,
+                "Sort in ascending order",
+            ) {
                 self.sort.descending = false;
                 self.submit_search();
             }
-            if ribbon::button(ui, "⏷", "Descending", true, "Sort in descending order") {
+            if ribbon::button(
+                ui,
+                Icon::Descending,
+                "Descending",
+                true,
+                "Sort in descending order",
+            ) {
                 self.sort.descending = true;
                 self.submit_search();
             }
@@ -3010,7 +3028,7 @@ impl HDesktopSearchApp {
         ribbon::group(ui, "Application", |ui| {
             if ribbon::button(
                 ui,
-                "A",
+                Icon::Text,
                 "Language",
                 true,
                 "H-DesktopSearch is available in English only",
@@ -3019,7 +3037,7 @@ impl HDesktopSearchApp {
             }
             if ribbon::button(
                 ui,
-                "⚙",
+                Icon::Gear,
                 "Miscellaneous",
                 true,
                 "Drives, folders, themes, quick search and the index cache",
@@ -3028,7 +3046,7 @@ impl HDesktopSearchApp {
             }
             if ribbon::button(
                 ui,
-                "🔒",
+                Icon::Admin,
                 "Start as administrator",
                 cfg!(windows) && !self.indexer.elevated,
                 "Restart with administrator rights (fast NTFS indexing)",
@@ -3043,7 +3061,7 @@ impl HDesktopSearchApp {
         ribbon::group(ui, "Filter options", |ui| {
             if ribbon::button(
                 ui,
-                "＋",
+                Icon::Filter,
                 "File types",
                 true,
                 "Choose which file types the results keep",
@@ -3052,7 +3070,7 @@ impl HDesktopSearchApp {
             }
             if ribbon::button(
                 ui,
-                "⊘",
+                Icon::Filter,
                 "Exclude filter",
                 true,
                 "Folders left out of the index",
@@ -3064,7 +3082,7 @@ impl HDesktopSearchApp {
         ribbon::group(ui, "Content search", |ui| {
             if ribbon::button(
                 ui,
-                "⌕",
+                Icon::Content,
                 "Configure content search",
                 true,
                 "File size and per-file match limits",
@@ -3079,14 +3097,20 @@ impl HDesktopSearchApp {
         ribbon::group(ui, "Help", |ui| {
             if ribbon::button(
                 ui,
-                "?",
+                Icon::Question,
                 "Learn about the index",
                 true,
                 "Search syntax, shortcuts and how indexing works",
             ) {
                 self.show_help = true;
             }
-            if ribbon::button(ui, "⌨", "Keyboard map", true, "Every shortcut (?)") {
+            if ribbon::button(
+                ui,
+                Icon::Question,
+                "Keyboard map",
+                true,
+                "Every shortcut (?)",
+            ) {
                 self.show_keymap = true;
             }
         });
@@ -3097,7 +3121,7 @@ impl HDesktopSearchApp {
     fn sort_button(&mut self, ui: &mut egui::Ui) {
         let picked = ribbon::menu_button(
             ui,
-            "⇅",
+            Icon::Sort,
             "Sort by",
             "Choose the order of the results",
             |ui| {
@@ -3175,7 +3199,9 @@ impl HDesktopSearchApp {
         ui.add_space(6.0);
         // The name search, with its matching options at the right end of the box.
         ui.horizontal(|ui| {
-            ui.label(RichText::new("⌕").size(18.0).color(theme::accent()));
+            let (magnifier, _) =
+                ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
+            icons::paint(ui.painter(), magnifier, Icon::Content, theme::accent());
             let toggles = 100.0;
             let width = (ui.available_width() - toggles).max(120.0);
             let response = ui.add_sized(
@@ -3211,7 +3237,9 @@ impl HDesktopSearchApp {
         });
         // Content search: reads the files of the results above.
         ui.horizontal(|ui| {
-            ui.label(RichText::new("🗋").size(15.0).color(theme::muted()));
+            let (content_icon, _) =
+                ui.allocate_exact_size(egui::vec2(15.0, 15.0), egui::Sense::hover());
+            icons::paint(ui.painter(), content_icon, Icon::Text, theme::muted());
             let width = (ui.available_width() - 300.0).max(140.0);
             let response = ui.add_sized(
                 [width, 26.0],
@@ -3255,7 +3283,7 @@ impl HDesktopSearchApp {
         if let Some(err) = &self.content.error {
             ui.colored_label(
                 ui.visuals().error_fg_color,
-                format!("⚠ Content search: {err}"),
+                format!("Content search: {err}"),
             );
         }
         // What the results are filtered to, like the reference's filter chips.
@@ -3273,7 +3301,7 @@ impl HDesktopSearchApp {
                     );
             });
             if ui
-                .button("＋ Add search path")
+                .button("+ Add search path")
                 .on_hover_text("Index another folder")
                 .clicked()
             {
@@ -3285,7 +3313,7 @@ impl HDesktopSearchApp {
                 ));
             }
             if let Some(err) = &self.search_error {
-                ui.colored_label(ui.visuals().error_fg_color, format!("⚠ {err}"));
+                ui.colored_label(ui.visuals().error_fg_color, format!("Error: {err}"));
             }
         });
         ui.add_space(4.0);
@@ -3320,7 +3348,7 @@ impl HDesktopSearchApp {
         }
         if self.type_filters.is_empty()
             && ui
-                .button("＋ type")
+                .button("+ type")
                 .on_hover_text("Add a file-type filter")
                 .clicked()
         {
@@ -3401,7 +3429,7 @@ impl HDesktopSearchApp {
                 if cfg!(windows)
                     && !self.indexer.fast_indexing()
                     && ui
-                        .add_enabled(self.helper_start.is_none(), egui::Button::new("⚡ Fast NTFS indexing").small())
+                        .add_enabled(self.helper_start.is_none(), egui::Button::new("Fast NTFS indexing").small())
                         .on_hover_text(
                             "Starts a small helper with administrator rights (one UAC prompt) that reads the NTFS master \
                              file table: indexing takes seconds instead of minutes. H-DesktopSearch itself keeps running without them.",
@@ -3455,11 +3483,10 @@ impl HDesktopSearchApp {
                     ui.allocate_exact_size(egui::vec2(56.0, 56.0), egui::Sense::hover());
                 ui.painter()
                     .circle_filled(rect.center(), 28.0, theme::accent_dim());
-                ui.painter().text(
-                    rect.center(),
-                    Align2::CENTER_CENTER,
-                    "⌕",
-                    FontId::proportional(30.0),
+                icons::paint(
+                    ui.painter(),
+                    rect.shrink(14.0),
+                    Icon::Content,
                     theme::accent(),
                 );
                 ui.add_space(10.0);
@@ -3530,12 +3557,19 @@ impl HDesktopSearchApp {
             .header(24.0, |mut header| {
                 for kind in &columns {
                     header.col(|ui| {
-                        let arrow = match kind.sort_key() {
-                            Some(key) if sort.key == key && sort.descending => " ⏷",
-                            Some(key) if sort.key == key => " ⏶",
-                            _ => "",
-                        };
-                        let text = RichText::new(format!("{}{arrow}", kind.label())).strong();
+                        // A flat, bordered header band: the table reads as a grid rather than a
+                        // floating list.
+                        let cell = ui.max_rect();
+                        ui.painter().rect_filled(cell, 0.0, theme::panel_2());
+                        ui.painter().line_segment(
+                            [cell.left_bottom(), cell.right_bottom()],
+                            Stroke::new(1.0, theme::border()),
+                        );
+                        ui.painter().line_segment(
+                            [cell.right_top(), cell.right_bottom()],
+                            Stroke::new(1.0, theme::border_light()),
+                        );
+                        let text = RichText::new(kind.label()).strong();
                         match kind.sort_key() {
                             Some(key) => {
                                 if ui
@@ -3544,6 +3578,21 @@ impl HDesktopSearchApp {
                                     .clicked()
                                 {
                                     header_click = Some(key);
+                                }
+                                if sort.key == key {
+                                    let (rect, marker) = ui.allocate_exact_size(
+                                        egui::vec2(8.0, 8.0),
+                                        egui::Sense::click(),
+                                    );
+                                    icons::paint_triangle(
+                                        ui.painter(),
+                                        rect,
+                                        !sort.descending,
+                                        theme::accent(),
+                                    );
+                                    if marker.clicked() {
+                                        header_click = Some(key);
+                                    }
                                 }
                             }
                             None => {
@@ -3566,8 +3615,19 @@ impl HDesktopSearchApp {
                     for kind in &columns {
                         row.col(|ui| match kind {
                             ColumnKind::Name => {
-                                let icon = if e.is_dir() { "🗀" } else { "🗋" };
-                                let mut text = RichText::new(format!("{icon} {name}"));
+                                let (icon_rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(14.0, 14.0),
+                                    egui::Sense::hover(),
+                                );
+                                let icon_color = if dim { weak } else { theme::accent() };
+                                icons::paint(
+                                    ui.painter(),
+                                    icon_rect,
+                                    icons::for_file(name, e.is_dir()),
+                                    icon_color,
+                                );
+                                ui.add_space(2.0);
+                                let mut text = RichText::new(name);
                                 if dim {
                                     text = text.color(weak);
                                 }
@@ -3879,7 +3939,7 @@ impl HDesktopSearchApp {
             return;
         }
         if let Some(error) = &self.content.error {
-            ui.colored_label(theme::error(), format!("⚠ {error}"));
+            ui.colored_label(theme::error(), format!("Error: {error}"));
             return;
         }
         ui.horizontal_wrapped(|ui| {
@@ -3945,11 +4005,21 @@ impl HDesktopSearchApp {
                         .selected_path
                         .as_ref()
                         .is_some_and(|(_, path)| path == &display);
-                    if ui
-                        .selectable_label(selected, RichText::new(format!("🗋 {name}")).strong())
-                        .on_hover_text(&display)
-                        .clicked()
-                    {
+                    let row = ui
+                        .horizontal(|ui| {
+                            let (icon_rect, _) = ui
+                                .allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+                            icons::paint(
+                                ui.painter(),
+                                icon_rect,
+                                icons::for_file(&name, false),
+                                theme::muted(),
+                            );
+                            ui.add_space(2.0);
+                            ui.selectable_label(selected, RichText::new(&name).strong())
+                        })
+                        .inner;
+                    if row.on_hover_text(&display).clicked() {
                         select = Some(file.path.clone());
                     }
                     ui.add(
@@ -3994,11 +4064,10 @@ impl HDesktopSearchApp {
                     ui.allocate_exact_size(egui::vec2(44.0, 44.0), egui::Sense::hover());
                 ui.painter()
                     .circle_filled(rect.center(), 22.0, theme::accent_dim());
-                ui.painter().text(
-                    rect.center(),
-                    Align2::CENTER_CENTER,
-                    "▤",
-                    FontId::proportional(22.0),
+                icons::paint(
+                    ui.painter(),
+                    rect.shrink(11.0),
+                    Icon::Panel,
                     theme::accent(),
                 );
                 ui.add_space(8.0);
@@ -4047,7 +4116,7 @@ impl HDesktopSearchApp {
             }
             if !e.is_dir() {
                 if !editing {
-                    let resp = ui.add_enabled(can_edit, egui::Button::new("✏ Edit"));
+                    let resp = ui.add_enabled(can_edit, egui::Button::new("Edit"));
                     let resp = match &not_editable {
                         Some(reason) => {
                             resp.on_disabled_hover_text(format!("Cannot edit inline: {reason}"))
@@ -4079,7 +4148,7 @@ impl HDesktopSearchApp {
             let saving = self.saving.is_some();
             ui.horizontal(|ui| {
                 if ui
-                    .add_enabled(dirty && !saving, egui::Button::new("💾 Save"))
+                    .add_enabled(dirty && !saving, egui::Button::new("Save"))
                     .on_hover_text("Ctrl+S")
                     .clicked()
                 {
@@ -4098,7 +4167,7 @@ impl HDesktopSearchApp {
                     ui.spinner();
                     ui.weak("Saving…");
                 } else if dirty {
-                    ui.colored_label(ui.visuals().warn_fg_color, "⏺ modified");
+                    ui.colored_label(ui.visuals().warn_fg_color, "Unsaved changes");
                 }
             });
             if let Some(style) = self
@@ -4501,7 +4570,7 @@ impl HDesktopSearchApp {
                     ui.add_space(10.0);
                     ui.strong("Keyboard");
                     let keys: &[(&str, &str)] = &[
-                        ("⬆ ⬇  PgUp PgDn", "move the selection"),
+                        ("Up / Down  PgUp PgDn", "move the selection"),
                         ("Enter / double-click", "open"),
                         ("Ctrl+Enter", "show in folder"),
                         ("Alt+Enter", "properties"),
@@ -4769,7 +4838,7 @@ fn chip(ui: &mut egui::Ui, label: &str) -> bool {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.label(RichText::new(label).size(11.0).color(theme::text()));
                 if ui
-                    .add(egui::Button::new(RichText::new("✕").size(9.0)).frame(false))
+                    .add(egui::Button::new(RichText::new("×").size(9.0)).frame(false))
                     .on_hover_text("Remove this filter")
                     .clicked()
                 {
@@ -4923,7 +4992,18 @@ fn show_content(ui: &mut egui::Ui, content: &mut Content) {
                 .auto_shrink(false)
                 .show(ui, |ui| {
                     for (is_dir, name) in entries {
-                        ui.label(format!("{} {name}", if *is_dir { "🗀" } else { "🗋" }));
+                        ui.horizontal(|ui| {
+                            let (icon_rect, _) = ui
+                                .allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+                            icons::paint(
+                                ui.painter(),
+                                icon_rect,
+                                icons::for_file(name, *is_dir),
+                                theme::muted(),
+                            );
+                            ui.add_space(2.0);
+                            ui.label(name);
+                        });
                     }
                     if *total > entries.len() {
                         ui.weak(format!("… {} more", total - entries.len()));
@@ -5014,11 +5094,11 @@ fn drive_chip(ui: &mut egui::Ui, s: &crate::indexer::VolumeStatus) {
             if let Some(err) = &s.cache_error {
                 tip.push_str(&format!("\nThe index could not be cached: {err}"));
             }
-            let mark = if s.refreshing { "⟳" } else { "✔" };
+            let mark = if s.refreshing { "..." } else { "ok" };
             (format!("{letter} {mark}"), Some(theme::success()), tip)
         }
         Phase::Failed(err) => (
-            format!("{letter} ✖"),
+            format!("{letter} failed"),
             Some(ui.visuals().error_fg_color),
             format!("Indexing failed: {err}"),
         ),

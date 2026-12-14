@@ -478,9 +478,9 @@ pub fn install(ctx: &egui::Context) {
         egui::Theme::Dark
     };
     let mut style = (*ctx.style_of(base_theme)).clone();
-    style.spacing.item_spacing = egui::vec2(9.0, 7.0);
-    style.spacing.button_padding = egui::vec2(13.0, 7.0);
-    style.spacing.interact_size.y = 30.0;
+    style.spacing.item_spacing = egui::vec2(7.0, 5.0);
+    style.spacing.button_padding = egui::vec2(10.0, 5.0);
+    style.spacing.interact_size.y = 26.0;
     style.spacing.menu_margin = egui::Margin::same(6);
     style.spacing.scroll = egui::style::ScrollStyle::solid();
     style.spacing.scroll.bar_width = 12.0;
@@ -524,8 +524,8 @@ pub fn apply_visuals(ctx: &egui::Context) {
     visuals.panel_fill = bg();
     visuals.window_fill = panel_2();
     visuals.window_stroke = Stroke::new(1.0_f32, border());
-    visuals.window_corner_radius = CornerRadius::same(12);
-    visuals.menu_corner_radius = CornerRadius::same(10);
+    visuals.window_corner_radius = CornerRadius::same(6);
+    visuals.menu_corner_radius = CornerRadius::same(4);
     visuals.extreme_bg_color = input();
     visuals.faint_bg_color = panel_2();
     visuals.code_bg_color = panel();
@@ -539,22 +539,22 @@ pub fn apply_visuals(ctx: &egui::Context) {
     visuals.widgets.noninteractive.weak_bg_fill = panel();
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, border());
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, text());
-    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(8);
+    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(3);
     visuals.widgets.inactive.bg_fill = widget();
     visuals.widgets.inactive.weak_bg_fill = widget();
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, border());
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, text());
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(3);
     visuals.widgets.hovered.bg_fill = widget_hover();
     visuals.widgets.hovered.weak_bg_fill = widget_hover();
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.2_f32, accent());
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, text());
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(3);
     visuals.widgets.active.bg_fill = accent_dim();
     visuals.widgets.active.weak_bg_fill = accent_dim();
     visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, accent());
     visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, on_selection());
-    visuals.widgets.active.corner_radius = CornerRadius::same(8);
+    visuals.widgets.active.corner_radius = CornerRadius::same(3);
     visuals.widgets.open = visuals.widgets.active;
     ctx.style_mut_of(egui::Theme::Dark, |style| {
         style.visuals = visuals.clone();
@@ -674,13 +674,13 @@ pub fn picker(ui: &mut egui::Ui, current: ThemeMode) -> Option<ThemeMode> {
             text(),
         );
         if preset == current {
-            ui.painter().text(
-                egui::pos2(rect.right() - 18.0, rect.center().y),
-                egui::Align2::CENTER_CENTER,
-                "✓",
-                FontId::proportional(13.0),
-                accent(),
-            );
+            // A painted check: the bundled fonts carry no tick glyph.
+            let stroke = Stroke::new(1.8, accent());
+            let left = egui::pos2(rect.right() - 24.0, rect.center().y);
+            let middle = egui::pos2(rect.right() - 20.0, rect.center().y + 4.0);
+            let right = egui::pos2(rect.right() - 13.0, rect.center().y - 5.0);
+            ui.painter().line_segment([left, middle], stroke);
+            ui.painter().line_segment([middle, right], stroke);
         }
         if response.clicked() {
             picked = Some(preset);

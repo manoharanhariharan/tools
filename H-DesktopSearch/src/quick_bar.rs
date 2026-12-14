@@ -7,6 +7,7 @@
 
 use crate::actions;
 use crate::hotkey::{self, BarRequest, BarSignals};
+use crate::icons;
 use crate::index::{ATTR_HIDDEN, ATTR_SYSTEM, Index, VolumeIndex};
 use crate::search::{Hit, SearchOptions, Searcher, Sort};
 use crate::util::{group_digits, win32_alias};
@@ -433,22 +434,16 @@ impl QuickBar {
             (visuals.strong_text_color(), visuals.weak_text_color())
         };
         let v = self.shown.volume(hit.vol);
-        let icon = if v.entry(hit.idx).is_dir() {
-            "🗀"
-        } else {
-            "🗋"
-        };
+        let icon = icons::for_file(v.name(hit.idx), v.entry(hit.idx).is_dir());
         let painter = ui
             .painter()
             .with_clip_rect(rect.shrink2(egui::vec2(8.0, 0.0)));
         let left = rect.left() + 10.0;
-        painter.text(
-            egui::pos2(left, rect.center().y),
-            Align2::LEFT_CENTER,
-            icon,
-            FontId::proportional(20.0),
-            weak,
+        let icon_rect = egui::Rect::from_center_size(
+            egui::pos2(left + 9.0, rect.center().y),
+            egui::vec2(18.0, 18.0),
         );
+        icons::paint(&painter, icon_rect, icon, weak);
         let text_left = left + 30.0;
         painter.text(
             egui::pos2(text_left, rect.top() + 13.0),

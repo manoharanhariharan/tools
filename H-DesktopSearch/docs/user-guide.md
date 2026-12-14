@@ -36,8 +36,8 @@ indexing, the quick search bar, the notification area icon and Properties are no
 ## Window
 
 The top of the window is a ribbon with four tabs — **Home**, **Operations**, **View** and
-**Options** — plus a small **File** menu. Each tab holds named groups of large buttons; anything
-this build does not do is shown dimmed with a **PRO** badge and a tooltip saying why.
+**Options** — plus a small **File** menu. Each tab holds named groups of large buttons, drawn with
+vector icons.
 
 - **Home** — include files, include folders, file-type filters, content search, rescan, date and
   size filters, the result-list switches, saved searches, and Settings.
@@ -276,9 +276,8 @@ them to the external editor, since those would act on a different item.
 
 ## Saved searches
 
-**Home → Save search** remembers the current query under a name (saved searches are marked PRO in
-the reference ribbon but work here). **Home → My searches** loads one, or forgets them all. They
-are kept between sessions.
+**Home → Save search** remembers the current query under a name. **Home → My searches** loads one,
+or forgets them all. They are kept between sessions.
 
 ## View and Options
 

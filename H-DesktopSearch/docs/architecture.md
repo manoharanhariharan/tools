@@ -4,7 +4,8 @@
 | --- | --- |
 | `src/main.rs` | Window setup (`eframe`) and app icon; dispatches `--mft-helper` to the helper and skips the single-instance hand-off for `--new-instance` / `--elevated-restart` |
 | `src/app.rs` | The UI: ribbon, search boxes, filters, results table, preview/content panes, dialogs, status bar, settings, keys |
-| `src/ribbon.rs` | Ribbon tabs and the large grouped buttons (including the dimmed PRO ones) |
+| `src/ribbon.rs` | Ribbon tabs and the large grouped buttons |
+| `src/icons.rs` | Vector icons painted with `egui` primitives (ribbon, result rows, sort markers), plus the file-extension mapping |
 | `src/dialogs.rs` | File-type picker, path/name prompts, delete and bulk-rename dialogs, content-search limits, saved-search encoding |
 | `src/content.rs` | Bounded, cancellable content search on a worker pool (UTF-8/UTF-16, binary and placeholder skipping, snippets with match offsets) |
 | `src/export.rs` | CSV and printable HTML of the result list |
@@ -197,8 +198,8 @@ error for that generation; the thread keeps serving later requests. If the threa
 ## UI
 
 `egui`/`eframe` (OpenGL backend). A tabbed ribbon (Home, Operations, View, Options) holds the
-commands in named groups; `ribbon.rs` paints the buttons and PRO badges and `app.rs` supplies the
-actions. The results table (`egui_extras::TableBuilder`) only lays out visible rows, so millions of
+commands in named groups; `ribbon.rs` paints the buttons and `icons.rs` draws their vector icons;
+`app.rs` supplies the actions. The results table (`egui_extras::TableBuilder`) only lays out visible rows, so millions of
 results scroll smoothly; its columns are a bit set (Name, Folder Path, Size, Last Modified,
 Extension, Attributes, Type) and its rows support `Ctrl`/`Shift` multi-selection. Selection is
 remembered by path and restored when new results or a new index arrive; a multi-selection collapses

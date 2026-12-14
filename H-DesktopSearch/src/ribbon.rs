@@ -4,6 +4,7 @@
 //! holding named groups of large buttons. This module keeps the drawing in one place so the app
 //! describes *what* the controls do, not how a ribbon button is painted.
 
+use crate::icons::{self, Icon};
 use crate::theme;
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, Vec2};
 
@@ -39,9 +40,11 @@ impl Tab {
 }
 
 /// Height of one large ribbon button.
-const BUTTON: Vec2 = Vec2::new(64.0, 54.0);
+const BUTTON: Vec2 = Vec2::new(72.0, 56.0);
 /// Width of a group's bottom title, drawn only for spacing.
 const GROUP_GAP: f32 = 6.0;
+/// Space between a ribbon button's edge and its label.
+const LABEL_MARGIN: f32 = 8.0;
 
 /// Draws the tab strip and remembers the picked tab. Returns whether the tab changed.
 pub fn tabs(ui: &mut egui::Ui, current: &mut Tab) -> bool {
@@ -79,18 +82,19 @@ pub fn tabs(ui: &mut egui::Ui, current: &mut Tab) -> bool {
     false
 }
 
-/// A large button with a glyph above its label.
-pub fn button(ui: &mut egui::Ui, glyph: &str, label: &str, enabled: bool, tip: &str) -> bool {
+/// A large button with an icon above its label.
+pub fn button(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool, tip: &str) -> bool {
     let (rect, response) = allocate(ui, enabled);
     paint(ui, rect, &response, enabled, false);
-    paint_text(ui, rect, glyph, label, enabled);
+    paint_icon(ui, rect, icon, enabled);
+    paint_label(ui, rect, label, enabled);
     hover(ui, response, tip, enabled).clicked()
 }
 
 /// A large button that shows whether it is on, like a ribbon toggle.
 pub fn toggle(
     ui: &mut egui::Ui,
-    glyph: &str,
+    icon: Icon,
     label: &str,
     on: bool,
     enabled: bool,
@@ -98,29 +102,29 @@ pub fn toggle(
 ) -> bool {
     let (rect, response) = allocate(ui, enabled);
     paint(ui, rect, &response, enabled, on);
-    paint_text(ui, rect, glyph, label, enabled);
+    paint_icon(ui, rect, icon, enabled);
+    paint_label(ui, rect, label, enabled);
     hover(ui, response, tip, enabled).clicked()
 }
 
 /// A large button that opens a menu. `add` builds the menu each frame it is open.
 pub fn menu_button<R>(
     ui: &mut egui::Ui,
-    glyph: &str,
+    icon: Icon,
     label: &str,
     tip: &str,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> Option<R> {
     let (rect, response) = allocate(ui, true);
     paint(ui, rect, &response, true, false);
-    paint_text(ui, rect, glyph, label, true);
-    // A small caret says the button opens a list.
-    ui.painter().text(
-        rect.right_top() + Vec2::new(-8.0, 7.0),
-        Align2::RIGHT_TOP,
-        "▾",
-        FontId::proportional(9.0),
-        theme::muted(),
+    paint_icon(ui, rect, icon, true);
+    paint_label(ui, rect, label, true);
+    // A small triangle says the button opens a list.
+    let caret = Rect::from_center_size(
+        rect.right_top() + Vec2::new(-10.0, 10.0),
+        Vec2::new(8.0, 8.0),
     );
+    icons::paint_triangle(ui.painter(), caret, false, theme::muted());
     let response = hover(ui, response, tip, true);
     egui::Popup::menu(&response)
         .width(200.0)
@@ -129,26 +133,6 @@ pub fn menu_button<R>(
             add(ui)
         })
         .map(|inner| inner.inner)
-}
-
-/// A button for something this build does not offer. It is drawn dimmed with a PRO badge so the
-/// ribbon still matches the reference layout, and says so when hovered.
-pub fn pro(ui: &mut egui::Ui, glyph: &str, label: &str, tip: &str) {
-    let (rect, response) = allocate(ui, false);
-    paint(ui, rect, &response, false, false);
-    paint_text(ui, rect, glyph, label, false);
-    paint_badge(ui, rect);
-    hover(ui, response, tip, false);
-}
-
-/// A large button with the PRO badge that still works (for features that are implemented but
-/// shown as PRO in the reference).
-pub fn pro_live(ui: &mut egui::Ui, glyph: &str, label: &str, enabled: bool, tip: &str) -> bool {
-    let (rect, response) = allocate(ui, enabled);
-    paint(ui, rect, &response, enabled, false);
-    paint_text(ui, rect, glyph, label, enabled);
-    paint_badge(ui, rect);
-    hover(ui, response, tip, enabled).clicked()
 }
 
 /// A named group of controls, with its title underneath like a ribbon group caption.
@@ -213,48 +197,74 @@ fn paint(ui: &egui::Ui, rect: Rect, response: &egui::Response, enabled: bool, on
     }
 }
 
-fn paint_text(ui: &egui::Ui, rect: Rect, glyph: &str, label: &str, enabled: bool) {
+fn paint_icon(ui: &egui::Ui, rect: Rect, icon: Icon, enabled: bool) {
+    let color = if enabled {
+        theme::accent()
+    } else {
+        theme::faint()
+    };
+    // A 20×20 box centred horizontally, with its top just under the button's top edge.
+    let icon_rect = Rect::from_min_size(
+        rect.center_top() + Vec2::new(-10.0, 8.0),
+        Vec2::new(20.0, 20.0),
+    );
+    icons::paint(ui.painter(), icon_rect, icon, color);
+}
+
+fn paint_label(ui: &egui::Ui, rect: Rect, label: &str, enabled: bool) {
     let color = if enabled {
         theme::text()
     } else {
         theme::faint()
     };
-    let glyph_color = if enabled {
-        theme::accent()
-    } else {
-        theme::faint()
-    };
-    let painter = ui.painter();
-    painter.text(
-        rect.center_top() + Vec2::new(0.0, 8.0),
-        Align2::CENTER_TOP,
-        glyph,
-        FontId::proportional(17.0),
-        glyph_color,
+    let text = elided(
+        ui,
+        label,
+        rect.width() - LABEL_MARGIN,
+        FontId::proportional(10.5),
+        color,
     );
-    painter.text(
+    ui.painter().text(
         rect.center_top() + Vec2::new(0.0, 34.0),
         Align2::CENTER_TOP,
-        label,
+        text,
         FontId::proportional(10.5),
         color,
     );
 }
 
-fn paint_badge(ui: &egui::Ui, rect: Rect) {
-    let badge = Rect::from_min_size(
-        rect.right_top() + Vec2::new(-21.0, 2.0),
-        Vec2::new(19.0, 10.0),
-    );
-    let painter = ui.painter();
-    painter.rect_filled(badge, 2.0, theme::accent_dim());
-    painter.text(
-        badge.center(),
-        Align2::CENTER_CENTER,
-        "PRO",
-        FontId::proportional(7.5),
-        theme::accent(),
-    );
+/// `text`, shortened with a trailing ellipsis until it fits `max_width`.
+///
+/// Ribbon labels are fixed-width cells, so a long label is cut rather than allowed to bleed into
+/// the next button. Short labels are returned untouched.
+fn elided(ui: &egui::Ui, text: &str, max_width: f32, font: FontId, color: Color32) -> String {
+    if max_width <= 0.0 {
+        return String::new();
+    }
+    let width = |text: &str| {
+        ui.ctx()
+            .fonts_mut(|fonts| fonts.layout_no_wrap(text.to_owned(), font.clone(), color))
+            .size()
+            .x
+    };
+    if width(text) <= max_width {
+        return text.to_owned();
+    }
+    let mut kept = String::new();
+    for character in text.chars() {
+        let mut candidate = kept.clone();
+        candidate.push(character);
+        candidate.push('…');
+        if width(&candidate) > max_width {
+            break;
+        }
+        kept.push(character);
+    }
+    if kept.is_empty() && width("…") > max_width {
+        return String::new();
+    }
+    kept.push('…');
+    kept
 }
 
 fn hover(ui: &egui::Ui, response: egui::Response, tip: &str, enabled: bool) -> egui::Response {
@@ -284,5 +294,37 @@ mod tests {
     fn tab_order_matches_the_reference() {
         let labels: Vec<_> = Tab::ALL.iter().map(|t| t.label()).collect();
         assert_eq!(labels, ["Home", "Operations", "View", "Options"]);
+    }
+
+    #[test]
+    fn labels_are_elided_to_fit() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(800.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let mut observed = None;
+        let mut output = ctx.run_ui(input, |ui| {
+            let font = FontId::proportional(10.5);
+            let color = Color32::WHITE;
+            let short = elided(ui, "Open", 80.0, font.clone(), color);
+            let limit = 44.0;
+            let long = elided(ui, "Open file location", limit, font.clone(), color);
+            let measured = ui
+                .ctx()
+                .fonts_mut(|fonts| fonts.layout_no_wrap(long.clone(), font.clone(), color))
+                .size()
+                .x;
+            observed = Some((short, long, measured, limit));
+        });
+        // epaint asserts on dropped texture deltas that no renderer consumed.
+        output.textures_delta.clear();
+        let (short, long, measured, limit) = observed.expect("the frame ran");
+        assert_eq!(short, "Open");
+        assert!(long.ends_with('…'), "{long}");
+        assert!(measured <= limit, "{measured} > {limit}");
     }
 }

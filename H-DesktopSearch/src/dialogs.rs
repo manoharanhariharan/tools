@@ -26,30 +26,38 @@ pub enum Outcome<T> {
 pub const TYPE_GROUPS: &[(&str, &[&str])] = &[
     (
         "Documents",
-        &[
-            "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "rtf", "csv", "md", "odt",
-        ],
+        &["pdf", "doc", "docx", "odt", "rtf", "txt", "md"],
     ),
+    ("Spreadsheets", &["xls", "xlsx", "ods", "csv", "tsv"]),
+    ("Presentations", &["ppt", "pptx", "odp"]),
     (
         "Images",
         &[
             "png", "jpg", "jpeg", "gif", "bmp", "webp", "ico", "svg", "tif", "tiff",
         ],
     ),
-    ("Audio", &["mp3", "wav", "flac", "aac", "ogg", "wma", "m4a"]),
+    (
+        "Audio",
+        &[
+            "mp3", "wav", "flac", "aac", "ogg", "wma", "m4a", "opus", "mid", "midi",
+        ],
+    ),
     (
         "Video",
-        &["mp4", "mkv", "avi", "mov", "wmv", "webm", "flv", "mpg"],
+        &[
+            "mp4", "mkv", "avi", "mov", "wmv", "webm", "flv", "mpg", "mpeg", "m4v",
+        ],
     ),
     (
         "Archives",
-        &["zip", "7z", "rar", "tar", "gz", "bz2", "xz", "iso"],
+        &["zip", "7z", "rar", "tar", "gz", "bz2", "xz", "iso", "cab"],
     ),
     (
         "Code",
         &[
             "rs", "c", "h", "cpp", "hpp", "cs", "java", "js", "ts", "tsx", "jsx", "py", "go", "rb",
-            "php", "html", "css", "json", "xml", "yml", "yaml", "toml", "sql", "sh", "ps1",
+            "php", "swift", "kt", "kts", "html", "css", "scss", "json", "xml", "yml", "yaml",
+            "toml", "sql", "sh", "bat", "cmd", "ps1", "lua", "pl",
         ],
     ),
 ];
@@ -484,7 +492,7 @@ impl RenameDialog {
                                     )
                                     .truncate(),
                                 );
-                                ui.label("→");
+                                ui.label("->");
                                 ui.add(egui::Label::new(egui::RichText::new(to).monospace()));
                             });
                         }

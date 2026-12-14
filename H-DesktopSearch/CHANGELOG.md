@@ -8,8 +8,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- Ribbon UI with **Home**, **Operations**, **View** and **Options** tabs (groups of large buttons,
-  a small File menu, dimmed **PRO** badges for features this build does not offer).
+- Ribbon UI with **Home**, **Operations**, **View** and **Options** tabs (groups of large buttons
+  drawn with vector icons, and a small File menu).
 - Content search: a **Search for file content** box reads the files of the current results on a
   bounded, cancellable worker pool (UTF-8/UTF-16, binary and cloud-placeholder skipping, size and
   per-file match limits) and shows matching files and lines with highlighted text in a new
@@ -37,6 +37,24 @@ All notable changes to this project are documented here. The format follows
   pushed past the window edge, and the keyboard-map button shortens to `?` on narrow windows.
 - The two-line brand block that spilled out under the app mark is gone; the window title carries
   the name.
+
+### Changed
+
+- Every icon is now a vector shape drawn with the painter (`src/icons.rs`) instead of an emoji
+  character. egui's fonts carry no emoji, so the ribbon, result rows and markers used to show empty
+  boxes; they stay crisp at any size and need no font glyph.
+- Ribbon labels are shortened with `…` to the width of their button, so they no longer bleed into
+  the neighbouring buttons.
+- The PRO badges are gone, with the buttons that carried them; the toolbar now shows only features
+  this build actually offers.
+- Result rows and the preview list show a file-type icon (document, folder, PDF, Word, sheet,
+  slides, image, video, audio, archive, code, program, text) picked from the extension.
+- The results header is a flat, bordered band: every column can be sorted by clicking its header,
+  the active column shows a painted arrow, and columns are separated by rules.
+- The chrome is tighter and squarer (smaller corner radii, spacing and padding), so the window reads
+  as a native grid rather than a soft, rounded applet.
+- The file-type picker offers Documents, Spreadsheets, Presentations, Images, Audio, Video,
+  Archives and Code groups.
 - H-DesktopSearch: a Windows desktop app (egui) modelled on Everything, with one search box over
   every fixed drive.
 - App icon (an orange folder with a magnifying glass), embedded in the exe and shown in the window and taskbar.
