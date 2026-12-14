@@ -28,6 +28,15 @@ All notable changes to this project are documented here. The format follows
   folder.
 - **Options → Start as administrator** (Windows, relaunches elevated) and **File → New instance**
   (a second copy that leaves the hotkey and tray icon to the first).
+
+### Fixed
+
+- The header no longer stretches over the whole window. Its first row is allocated at a fixed
+  height, so the search boxes, the results table and the preview pane always keep their room; the
+  theme, keyboard-map and Settings buttons are laid out from the right edge and can no longer be
+  pushed past the window edge, and the keyboard-map button shortens to `?` on narrow windows.
+- The two-line brand block that spilled out under the app mark is gone; the window title carries
+  the name.
 - H-DesktopSearch: a Windows desktop app (egui) modelled on Everything, with one search box over
   every fixed drive.
 - App icon (an orange folder with a magnifying glass), embedded in the exe and shown in the window and taskbar.

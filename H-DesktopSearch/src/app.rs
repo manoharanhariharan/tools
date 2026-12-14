@@ -64,6 +64,9 @@ const STATUS_DURATION: Duration = Duration::from_secs(6);
 /// Width below which the header's right-hand buttons use short labels: the theme picker, the
 /// keyboard map and Settings must always fit inside a narrow window.
 const COMPACT_HEADER_WIDTH: f32 = 860.0;
+/// Height of the header's top row (mark, File menu, tabs, right-hand buttons). Allocating it
+/// explicitly keeps the header panel from measuring itself against the whole window.
+const HEADER_ROW_HEIGHT: f32 = 30.0;
 /// The text fields the result keys (arrows, Enter, F4 …) keep working in: the search box and the
 /// read-only preview text. Any other focused text field gets those keys itself.
 const SEARCH_BOX_ID: &str = "search_box";
@@ -2391,41 +2394,49 @@ impl HDesktopSearchApp {
     fn ribbon(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let mut picked_theme = None;
         let compact = header_compact(ui.available_width());
-        // The right-hand controls are laid out first, from the right edge, so they always stay
-        // inside the window however narrow it is; the mark, File menu and tabs then take the
-        // width that is left.
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.button("Settings").clicked() {
-                self.show_settings = true;
-                self.show_help = false;
-                self.show_keymap = false;
-            }
-            let shortcuts = if compact { "?" } else { "Shortcuts" };
-            if ui
-                .button(shortcuts)
-                .on_hover_text("Show the keyboard map (?)")
-                .clicked()
-            {
-                self.show_keymap = true;
-                self.show_help = false;
-            }
-            ui.menu_button("Theme", |ui| {
-                for mode in ThemeMode::ALL {
-                    if ui
-                        .selectable_label(self.theme == mode, mode.label())
-                        .clicked()
-                    {
-                        picked_theme = Some(mode);
-                        ui.close();
-                    }
+        ui.horizontal(|ui| {
+            // The row is allocated at a fixed height, so a centred right-to-left layout cannot
+            // stretch the header panel over the whole window, and the controls at its right end
+            // always stay inside it.
+            let reserve = if compact { 210.0 } else { 300.0 };
+            let left = (ui.available_width() - reserve).max(200.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(left, HEADER_ROW_HEIGHT),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    app_mark(ui);
+                    ui.add_space(4.0);
+                    ui.menu_button("File", |ui| self.file_menu(ui, ctx));
+                    ui.add_space(2.0);
+                    ribbon::tabs(ui, &mut self.tab);
+                },
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Settings").clicked() {
+                    self.show_settings = true;
+                    self.show_help = false;
+                    self.show_keymap = false;
                 }
-            });
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                app_mark(ui);
-                ui.add_space(4.0);
-                ui.menu_button("File", |ui| self.file_menu(ui, ctx));
-                ui.add_space(2.0);
-                ribbon::tabs(ui, &mut self.tab);
+                let shortcuts = if compact { "?" } else { "Shortcuts" };
+                if ui
+                    .button(shortcuts)
+                    .on_hover_text("Show the keyboard map (?)")
+                    .clicked()
+                {
+                    self.show_keymap = true;
+                    self.show_help = false;
+                }
+                ui.menu_button("Theme", |ui| {
+                    for mode in ThemeMode::ALL {
+                        if ui
+                            .selectable_label(self.theme == mode, mode.label())
+                            .clicked()
+                        {
+                            picked_theme = Some(mode);
+                            ui.close();
+                        }
+                    }
+                });
             });
         });
         if let Some(mode) = picked_theme {
@@ -5522,5 +5533,56 @@ mod tests {
         assert!(!header_compact(COMPACT_HEADER_WIDTH));
         assert!(header_compact(COMPACT_HEADER_WIDTH - 1.0));
         assert!(header_compact(640.0), "the minimum window width is compact");
+    }
+
+    /// The header panel must size itself to its row, not to the window. A centred right-to-left
+    /// layout placed directly in the panel once stretched it over the whole window, leaving the
+    /// search box, the results and the preview with no room at all.
+    #[test]
+    fn the_header_panel_keeps_its_height() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let mut header = 0.0;
+        let mut rest = 0.0;
+        let mut output = ctx.run_ui(input, |ui| {
+            let top = egui::Panel::top("menu")
+                .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 6)))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let left = (ui.available_width() - 300.0).max(200.0);
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(left, HEADER_ROW_HEIGHT),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.label("H");
+                                ui.menu_button("File", |_| {});
+                            },
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let _ = ui.button("Settings");
+                            let _ = ui.button("Shortcuts");
+                            let _ = ui.button("Theme");
+                        });
+                    });
+                });
+            header = top.response.rect.height();
+            rest = ui.available_rect_before_wrap().height();
+        });
+        // A frame run outside eframe leaves its texture deltas to the caller.
+        output.textures_delta.clear();
+        assert!(
+            header <= 80.0,
+            "the header took {header} px of an 800 px window"
+        );
+        assert!(
+            rest >= 600.0,
+            "only {rest} px were left for the results after the header"
+        );
     }
 }
