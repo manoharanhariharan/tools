@@ -8,6 +8,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Native Windows file icons in the results table: each row asks Explorer for the icon of its file
+  type (`SHGetFileInfoW` with `SHGFI_USEFILEATTRIBUTES`), rasterises it to RGBA and caches one
+  texture per extension and size (16 px, or 32 px on a dense screen). A PDF now looks like a PDF
+  and an executable like an executable; the vector mapping in `icons.rs` is only the fallback.
+- A typed preview card for formats the preview cannot render: PDF, Word, spreadsheet, presentation,
+  archive, program, video and audio files are named as such, with the first bytes kept behind a
+  collapsed **Show the first bytes as a hex dump** disclosure instead of filling the pane with hex.
+- `HDS_SCREENSHOT=<path>` developer aid: writes the rendered egui frame to a PNG every 20 frames,
+  which also works when the desktop is locked and an external screen capture cannot.
 - Ribbon UI with **Home**, **Operations**, **View** and **Options** tabs (groups of large buttons
   drawn with vector icons, and a small File menu).
 - Content search: a **Search for file content** box reads the files of the current results on a
@@ -40,11 +49,20 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The results table is a ruled grid: header and body share one divider colour (`theme::grid`), so
+  each column reads as a continuous line, and column widths are recomputed from the pane width
+  (Name and Folder Path share the surplus or shortfall, fixed columns keep their width), so the
+  table fills the window and never clips the rightmost visible column.
+- Ribbon buttons are 76×58 and their labels wrap onto at most two balanced lines, eliding only a
+  line that still does not fit; disabled buttons keep legible muted icons instead of near-invisible
+  ones, and the app mark is a smaller square.
+- The search row is two framed fields with the magnifier inside; the `.` / `\` / `Aa` toggles are
+  bordered toggle buttons with tooltips and all three fit at the right edge.
 - Every icon is now a vector shape drawn with the painter (`src/icons.rs`) instead of an emoji
   character. egui's fonts carry no emoji, so the ribbon, result rows and markers used to show empty
   boxes; they stay crisp at any size and need no font glyph.
-- Ribbon labels are shortened with `…` to the width of their button, so they no longer bleed into
-  the neighbouring buttons.
+- Ribbon labels wrap onto two lines and are shortened with `…` only when a line still does not
+  fit, so they no longer bleed into the neighbouring buttons or lose their names.
 - The PRO badges are gone, with the buttons that carried them; the toolbar now shows only features
   this build actually offers.
 - Result rows and the preview list show a file-type icon (document, folder, PDF, Word, sheet,

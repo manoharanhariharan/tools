@@ -26,7 +26,11 @@ filters millions of entries on every keystroke.
 
 - **All drives, one search box.** Results sort by name, path, size or date.
 - **Ribbon UI.** Home, Operations, View and Options tabs group the commands like a modern file
-  manager, with filters, content search and saved searches on the Home tab.
+  manager, with filters, content search and saved searches on the Home tab. Long button labels wrap
+  onto two lines instead of being clipped.
+- **Native file icons and a ruled grid.** Result rows show Explorer's own icon for each file type
+  (folders, PDFs, Office documents, archives, executables, …) on a grid with visible column rules;
+  the columns share the window width so nothing is clipped at the right edge.
 - **Content search.** A second box searches inside the files of the current results and lists every
   matching line in a right-hand pane, with the matched text highlighted. Reads UTF-8 and UTF-16,
   skips binaries and cloud placeholders, and stays bounded and cancellable.
@@ -47,7 +51,8 @@ filters millions of entries on every keystroke.
   | `regex:^\d{4}-` | names matching a regular expression |
 
 - **Preview and edit.** Text files open in an inline editor (Ctrl+S saves, keeping the encoding and
-  line endings); images, hex dumps and folder listings preview too.
+  line endings); images and folder listings preview too. Other formats show a card naming the file
+  type, with the first bytes available behind a collapsed hex dump.
 - **Shell actions.** Open, show in folder, Properties, copy path or name, open in an external editor.
 - **Multi-selection and maintenance.** Ctrl/Shift-click, select all/none/invert, delete with one
   confirmation, bulk rename with a checked preview, CSV export and a printable result list.

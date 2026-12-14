@@ -363,7 +363,7 @@ impl ColumnKind {
             ColumnKind::Folder => "Folder Path",
             ColumnKind::Size => "Size",
             ColumnKind::Modified => "Last Modified",
-            ColumnKind::Extension => "File Extension",
+            ColumnKind::Extension => "Extension",
             ColumnKind::Attributes => "Attributes",
             ColumnKind::Kind => "Type",
         }
@@ -394,13 +394,15 @@ impl ColumnKind {
 
     fn width(self) -> (f32, f32) {
         match self {
-            ColumnKind::Name => (300.0, 120.0),
-            ColumnKind::Folder => (360.0, 120.0),
-            ColumnKind::Size => (95.0, 60.0),
-            ColumnKind::Modified => (140.0, 80.0),
-            ColumnKind::Extension => (90.0, 60.0),
-            ColumnKind::Attributes => (110.0, 60.0),
-            ColumnKind::Kind => (120.0, 60.0),
+            // The preferred width of the flexible path column is only its starting point; the
+            // table gives it the space the other columns leave.
+            ColumnKind::Name => (280.0, 120.0),
+            ColumnKind::Folder => (300.0, 140.0),
+            ColumnKind::Size => (85.0, 60.0),
+            ColumnKind::Modified => (135.0, 80.0),
+            ColumnKind::Extension => (75.0, 55.0),
+            ColumnKind::Attributes => (95.0, 60.0),
+            ColumnKind::Kind => (110.0, 60.0),
         }
     }
 }
@@ -3575,20 +3577,17 @@ impl HDesktopSearchApp {
         let modifiers = ui.input(|i| i.modifiers);
 
         let weak = ui.visuals().weak_text_color();
+        // The table fills the body it is given, so its columns are sized before it takes the UI.
+        let widths = column_widths(&columns, ui.available_width());
         let mut table = TableBuilder::new(ui)
             .striped(true)
             .resizable(true)
             .sense(egui::Sense::click())
             .cell_layout(Layout::left_to_right(Align::Center))
             .min_scrolled_height(0.0);
-        let flex = flex_column(&columns);
         for (position, kind) in columns.iter().enumerate() {
-            let (width, least) = kind.width();
-            let column = if position == flex {
-                Column::remainder().at_least(least)
-            } else {
-                Column::initial(width).at_least(least).clip(true)
-            };
+            let least = kind.width().1;
+            let column = Column::initial(widths[position]).at_least(least).clip(true);
             table = table.column(column);
         }
         if self.scroll_to_selected {
@@ -3673,42 +3672,21 @@ impl HDesktopSearchApp {
                             }
                             match kind {
                                 ColumnKind::Name => {
-                                    let (mut icon_rect, _) = ui.allocate_exact_size(
+                                    let (icon_rect, _) = ui.allocate_exact_size(
                                         egui::vec2(16.0, 16.0),
                                         egui::Sense::hover(),
                                     );
-                                    // Shell icons are bitmaps: on a half-pixel boundary they are
-                                    // resampled and go soft, so the box is snapped to whole
-                                    // points before the texture is drawn into it.
-                                    icon_rect = egui::Rect::from_min_size(
-                                        icon_rect.min.round(),
-                                        icon_rect.size(),
-                                    );
                                     // Explorer's own icon, so a PDF looks like a PDF and a folder
                                     // looks like a folder; the vector mark is only a fallback.
-                                    match self.shell_icons.get(ctx, name, e.is_dir()) {
-                                        Some(texture) => {
-                                            ui.painter().image(
-                                                texture.id(),
-                                                icon_rect,
-                                                egui::Rect::from_min_max(
-                                                    egui::Pos2::ZERO,
-                                                    egui::Pos2::new(1.0, 1.0),
-                                                ),
-                                                Color32::WHITE,
-                                            );
-                                        }
-                                        None => {
-                                            let icon_color =
-                                                if dim { weak } else { theme::accent() };
-                                            icons::paint(
-                                                ui.painter(),
-                                                icon_rect.shrink(1.0),
-                                                icons::for_file(name, e.is_dir()),
-                                                icon_color,
-                                            );
-                                        }
-                                    }
+                                    let icon_color = if dim { weak } else { theme::accent() };
+                                    paint_shell_icon(
+                                        ui,
+                                        &mut self.shell_icons,
+                                        icon_rect,
+                                        name,
+                                        e.is_dir(),
+                                        icon_color,
+                                    );
                                     ui.add_space(4.0);
                                     let mut text = RichText::new(name);
                                     if dim {
@@ -4301,7 +4279,7 @@ impl HDesktopSearchApp {
                     }
                 });
             } else {
-                show_content(ui, &mut p.content);
+                show_content(ui, &mut p.content, &mut self.shell_icons);
             }
         } else if self.preview_request.is_some() {
             ui.weak("Loading preview…");
@@ -4993,14 +4971,72 @@ fn attributes_text(attrs: u32) -> String {
 /// The type shown in the "Type" column: "File folder" or "<EXT> File".
 /// The index of the column that absorbs the table's free width.
 ///
-/// The folder path flexes: names keep a readable width of their own, and the fixed columns to
-/// their right are never pushed off the edge. A table without a path column flexes its last
+/// The folder path flexes first: names keep a readable width of their own, and the fixed columns
+/// to their right are never pushed off the edge. A table without a path column flexes its last
 /// column, and an empty table has nothing to flex.
 fn flex_column(columns: &[ColumnKind]) -> usize {
     columns
         .iter()
         .position(|kind| *kind == ColumnKind::Folder)
         .unwrap_or_else(|| columns.len().saturating_sub(1))
+}
+
+/// Whether a column grows and shrinks with the window instead of keeping its preferred width.
+///
+/// The name and the folder path are the two columns whose content has no useful fixed width, so
+/// they share the surplus or the shortfall; every other column holds its own.
+fn is_flexible(kind: ColumnKind) -> bool {
+    matches!(kind, ColumnKind::Name | ColumnKind::Folder)
+}
+
+/// The width of every column, filling `available` as far as the preferred widths allow.
+///
+/// Each column starts at its preferred width. The flexible ones then share what is left, or give
+/// up the shortfall, in proportion to those widths, so the table neither leaves a gap at the
+/// right edge nor pushes a column out of sight. A flexible column stops at its minimum, and its
+/// leftover share moves to the ones that still have room; only when every flexible column is at
+/// its minimum does the table overflow, which the table clips.
+fn column_widths(columns: &[ColumnKind], available: f32) -> Vec<f32> {
+    let preferred: Vec<f32> = columns.iter().map(|kind| kind.width().0).collect();
+    let least: Vec<f32> = columns.iter().map(|kind| kind.width().1).collect();
+    let mut widths = preferred.clone();
+    let mut open: Vec<usize> = (0..columns.len())
+        .filter(|&i| is_flexible(columns[i]))
+        .collect();
+    if open.is_empty() && !columns.is_empty() {
+        // A table with no flexible column grows from the one [`flex_column`] names.
+        open.push(flex_column(columns));
+    }
+    let fixed: f32 = (0..columns.len())
+        .filter(|i| !open.contains(i))
+        .map(|i| preferred[i])
+        .sum();
+    let mut budget = (available - fixed).max(0.0);
+    // A column clamped to its minimum leaves the rest of its share free for the others, so the
+    // distribution repeats until nothing more clamps.
+    while !open.is_empty() {
+        let weight: f32 = open.iter().map(|&i| preferred[i]).sum();
+        if weight <= 0.0 {
+            break;
+        }
+        let clamped: Vec<usize> = open
+            .iter()
+            .copied()
+            .filter(|&i| budget * preferred[i] / weight < least[i])
+            .collect();
+        if clamped.is_empty() {
+            for &i in &open {
+                widths[i] = budget * preferred[i] / weight;
+            }
+            break;
+        }
+        for i in clamped {
+            widths[i] = least[i];
+            budget = (budget - least[i]).max(0.0);
+            open.retain(|&j| j != i);
+        }
+    }
+    widths
 }
 
 fn kind_text(name: &str, is_dir: bool) -> String {
@@ -5041,6 +5077,38 @@ fn highlighted_snippet(ui: &mut egui::Ui, snippet: &str, start: usize, len: usiz
     });
 }
 
+/// Draws the shell icon for `name` inside `rect`, falling back to the painted vector mark with
+/// `fallback` when the shell has no icon to give.
+///
+/// Shell icons are bitmaps: on a half-pixel boundary they are resampled and go soft, so the box
+/// is snapped to whole points before the texture is drawn into it.
+fn paint_shell_icon(
+    ui: &egui::Ui,
+    shell_icons: &mut ShellIcons,
+    rect: egui::Rect,
+    name: &str,
+    is_dir: bool,
+    fallback: Color32,
+) {
+    let snapped = egui::Rect::from_min_size(rect.min.round(), rect.size());
+    match shell_icons.get(ui.ctx(), name, is_dir) {
+        Some(texture) => {
+            ui.painter().image(
+                texture.id(),
+                snapped,
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        None => icons::paint(
+            ui.painter(),
+            rect.shrink(1.0),
+            icons::for_file(name, is_dir),
+            fallback,
+        ),
+    }
+}
+
 /// Writes a rendered frame as a PNG (`HDS_SCREENSHOT`).
 fn save_png(path: &str, image: &egui::ColorImage) -> std::io::Result<()> {
     let [width, height] = image.size;
@@ -5054,7 +5122,7 @@ fn save_png(path: &str, image: &egui::ColorImage) -> std::io::Result<()> {
         .map_err(|error| std::io::Error::other(error.to_string()))
 }
 
-fn show_content(ui: &mut egui::Ui, content: &mut Content) {
+fn show_content(ui: &mut egui::Ui, content: &mut Content, shell_icons: &mut ShellIcons) {
     // Uploaded once; the texture is freed when the preview is replaced.
     if let Content::Image(image) = content
         && let Some(pixels) = image.pixels.take()
@@ -5129,11 +5197,13 @@ fn show_content(ui: &mut egui::Ui, content: &mut Content) {
                     for (is_dir, name) in entries {
                         ui.horizontal(|ui| {
                             let (icon_rect, _) = ui
-                                .allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
-                            icons::paint(
-                                ui.painter(),
+                                .allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                            paint_shell_icon(
+                                ui,
+                                shell_icons,
                                 icon_rect,
-                                icons::for_file(name, *is_dir),
+                                name,
+                                *is_dir,
                                 theme::muted(),
                             );
                             ui.add_space(2.0);
@@ -5781,6 +5851,39 @@ mod tests {
         // A single column is the flexible one, and an empty table has nothing to flex.
         assert_eq!(flex_column(&[Name]), 0);
         assert_eq!(flex_column(&[]), 0);
+    }
+
+    /// The columns always add up to the space the table has, and none is squeezed out of sight.
+    #[test]
+    fn the_columns_fill_the_space_they_are_given() {
+        use ColumnKind::{Extension, Folder, Modified, Name, Size};
+        let columns = [Name, Folder, Size, Modified];
+        let total = |widths: &[f32]| widths.iter().sum::<f32>();
+
+        // Room to spare: the surplus goes to the path, and the width is used exactly.
+        let wide = column_widths(&columns, 1400.0);
+        assert_eq!(wide.len(), 4);
+        assert!((total(&wide) - 1400.0).abs() < 0.5, "{wide:?}");
+        assert!(wide[1] > Folder.width().0, "the path grows: {wide:?}");
+        assert_eq!(wide[2], Size.width().0, "the size keeps its width");
+
+        // The preferred widths add up to less than a typical table: no change is needed.
+        let comfortable = column_widths(&columns, 810.0);
+        assert!((total(&comfortable) - 810.0).abs() < 0.5, "{comfortable:?}");
+        for (width, kind) in comfortable.iter().zip(&columns) {
+            assert!(*width >= kind.width().1, "{kind:?} is below its minimum");
+        }
+
+        // Crowded: every column is at least its minimum and the last one is still on screen.
+        let crowded = column_widths(&[Name, Folder, Size, Modified, Extension], 700.0);
+        assert_eq!(crowded.len(), 5);
+        for (width, kind) in crowded
+            .iter()
+            .zip([Name, Folder, Size, Modified, Extension])
+        {
+            assert!(*width >= kind.width().1, "{kind:?} is below its minimum");
+        }
+        assert!(crowded[4] >= Extension.width().1, "{crowded:?}");
     }
 
     /// The header panel must size itself to its row, not to the window. A centred right-to-left

@@ -37,7 +37,7 @@ indexing, the quick search bar, the notification area icon and Properties are no
 
 The top of the window is a ribbon with four tabs — **Home**, **Operations**, **View** and
 **Options** — plus a small **File** menu. Each tab holds named groups of large buttons, drawn with
-vector icons.
+vector icons; a long label wraps onto two lines rather than being cut short.
 
 - **Home** — include files, include folders, file-type filters, content search, rescan, date and
   size filters, the result-list switches, saved searches, and Settings.
@@ -61,12 +61,15 @@ Below the ribbon:
 - **Search in** — the search always covers every indexed drive and folder; **Add search path**
   indexes another folder (the same list as Settings' additional folders).
 - **Results** — Name, Folder Path, Size and Last Modified by default; **View → Visible columns**
-  adds File Extension, Attributes and Type. Click a sortable header to sort; click again to reverse.
+  adds Extension, Attributes and Type. Click a sortable header to sort; click again to reverse.
   Folder sizes are the total size of everything inside them. Hidden and system items are shown
-  dimmed. `Ctrl+click` adds or removes a row, `Shift+click` selects a range, and `Ctrl+A` selects
-  everything.
+  dimmed. Rows carry Explorer's own icon for each file type (a PDF looks like a PDF, an executable
+  like an executable). `Ctrl+click` adds or removes a row, `Shift+click` selects a range, and
+  `Ctrl+A` selects everything.
 - **Right pane** (F2) — two tabs. **Preview** shows the selected item: text files with an editor,
-  images, a hex dump for binary files, or a folder's contents. **Content** lists the matching files
+  images, or a folder's contents. Other formats (PDF, Office documents, archives, media, …) show
+  a card naming the file type with a collapsed **Show the first bytes as a hex dump** disclosure
+  underneath. **Content** lists the matching files
   and lines from the content search. Drag its left edge to resize it.
 - **Status bar** — number of results and their total size, search time, and one indicator per drive:
   `…` waiting, `45%` reading the MFT, `1,234,567` entries found by a folder scan so far,

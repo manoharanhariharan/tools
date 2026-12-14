@@ -6,6 +6,7 @@
 | `src/app.rs` | The UI: ribbon, search boxes, filters, results table, preview/content panes, dialogs, status bar, settings, keys |
 | `src/ribbon.rs` | Ribbon tabs and the large grouped buttons |
 | `src/icons.rs` | Vector icons painted with `egui` primitives (ribbon, result rows, sort markers), plus the file-extension mapping |
+| `src/shell_icons.rs` | Explorer's own file and folder icons (`SHGetFileInfoW` with `SHGFI_USEFILEATTRIBUTES`), rasterised to RGBA and cached as one texture per extension; the vector mapping in `icons.rs` is the fallback |
 | `src/dialogs.rs` | File-type picker, path/name prompts, delete and bulk-rename dialogs, content-search limits, saved-search encoding |
 | `src/content.rs` | Bounded, cancellable content search on a worker pool (UTF-8/UTF-16, binary and placeholder skipping, snippets with match offsets) |
 | `src/export.rs` | CSV and printable HTML of the result list |
@@ -18,7 +19,7 @@
 | `src/search.rs` | Query language, parallel filtering, cross-drive merge, background searcher |
 | `src/quick_bar.rs` | The quick search bar: its window, its own searcher, launcher-style ranking of the hits |
 | `src/hotkey.rs` | Hotkey parsing; the background thread with the global hotkey and the tray icon |
-| `src/preview.rs` | Preview content (bounded image decoding) and inline editing (encoding, line endings, conflicts, save backups and their cleanup) |
+| `src/preview.rs` | Preview content (text, bounded image decoding, typed cards for binary files) and inline editing (encoding, line endings, conflicts, save backups and their cleanup) |
 | `src/actions.rs` | Shell integration: open, reveal, properties and the external editor (resolved on `PATH` and launched on short-lived worker threads with COM initialised; the properties thread handles messages until its dialog closes) |
 | `src/theme.rs` | Theme presets, palette helpers and global egui style installation |
 | `src/util.rs` | FILETIME and size formatting, local-time helpers, verbatim file-system paths (`fs_path`) and detection of names Win32 would rewrite (`win32_alias`) |
@@ -199,13 +200,35 @@ error for that generation; the thread keeps serving later requests. If the threa
 
 `egui`/`eframe` (OpenGL backend). A tabbed ribbon (Home, Operations, View, Options) holds the
 commands in named groups; `ribbon.rs` paints the buttons and `icons.rs` draws their vector icons;
-`app.rs` supplies the actions. The results table (`egui_extras::TableBuilder`) only lays out visible rows, so millions of
+`app.rs` supplies the actions. Ribbon buttons are 76×58 with a 20-pixel icon; labels wrap onto at
+most two balanced lines and are shortened with `…` only if a line still does not fit, so a long
+command keeps its whole name. The results table (`egui_extras::TableBuilder`) only lays out visible rows, so millions of
 results scroll smoothly; its columns are a bit set (Name, Folder Path, Size, Last Modified,
-Extension, Attributes, Type) and its rows support `Ctrl`/`Shift` multi-selection. Selection is
+Extension, Attributes, Type) and its rows support `Ctrl`/`Shift` multi-selection. Column widths are
+computed per frame by `column_widths`: Name and Folder Path share whatever width the fixed columns
+leave (in proportion to their preferred widths, and never below their minimum), so the table fills
+the pane without pushing the last column off the edge. Header and body cells are separated by the
+same rule colour (`theme::grid`), so each column reads as one line down the grid. Selection is
 remembered by path and restored when new results or a new index arrive; a multi-selection collapses
 back to the focused row when the results change. The right pane is tabbed: the existing preview and
 a content-search pane that lists matching files and lines with the matched text highlighted.
 Release builds use the Windows GUI subsystem (no console).
+
+Result rows show Explorer's own icon for the file's extension, not a drawing of it: `shell_icons.rs`
+asks the shell for the icon (`SHGetFileInfoW` with `SHGFI_USEFILEATTRIBUTES`, so the file never has
+to exist), rasterises the `HICON` into RGBA through a 32-bit DIB and caches one texture per
+extension and size (16 px at normal scaling, 32 px on a dense screen). The cache is bounded by the
+number of extensions shown and its textures are released with the app. `icons::for_file` stays as
+the fallback on other platforms or if the shell refuses an icon.
+
+The preview pane shows text, images and folders; anything else is a typed card naming the file
+("PDF document", "Word document", "Archive", …) with a collapsed disclosure that reveals the first
+bytes as a hex dump, instead of putting raw bytes where the document should be.
+
+Setting the `HDS_SCREENSHOT` environment variable to a path makes the app write its rendered frame
+to that PNG every 20 frames. It reads the egui framebuffer, so it works on a locked desktop where
+an external screen capture cannot.
+
 
 Delete, bulk rename, export and print run on worker threads, because folders and large result lists
 take time; they report one `Maintenance` message to the UI, which re-indexes after a deletion or
