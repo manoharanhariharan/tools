@@ -196,6 +196,8 @@ impl VolumeIndex {
             SortKey::Path => &self.by_path,
             SortKey::Size => &self.by_size,
             SortKey::Modified => &self.by_date,
+            // The remaining columns are ordered after filtering, by search.rs.
+            SortKey::Extension | SortKey::Attributes | SortKey::Kind => &self.by_name,
         }
     }
 }
@@ -206,6 +208,9 @@ pub enum SortKey {
     Path,
     Size,
     Modified,
+    Extension,
+    Attributes,
+    Kind,
 }
 
 /// A consistent snapshot of every indexed volume, sorted by drive letter.

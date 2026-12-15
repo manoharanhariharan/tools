@@ -51,9 +51,10 @@ rather than being cut short.
 
 Below the ribbon:
 
-- **Search box** — results update on every keystroke. The toggles on the right are
-  **Aa** (match case), **\\** (match the full path instead of the name) and **.\*** (treat the whole
-  query as a regular expression). They apply to content search too.
+- **Search box** — results update on every keystroke. A gold star at the right end saves the current
+  search under a name (**Save search**). Beside it are the matching toggles **Aa** (match case),
+  **\\** (match the full path instead of the name) and **.\*** (treat the whole query as a regular
+  expression). They apply to content search too.
 - **Search for file content** — reads the files of the current results and lists the matching
   lines. See [Content search](#content-search).
 - **Filters** — chips for the file kinds and extensions the results keep. Click a chip's **×** to
@@ -62,18 +63,21 @@ Below the ribbon:
 - **Search in** — the search always covers every indexed drive and folder; **Add search path**
   indexes another folder (the same list as Settings' additional folders).
 - **Results** — Name, Folder Path, Size and Last Modified by default; **View → Visible columns**
-  adds Extension, Attributes and Type. Click a sortable header to sort; click again to reverse.
+  adds Extension, Attributes and Type. Every header is clickable: click it to sort, click again to
+  reverse; drag one header onto another to rearrange the columns, and **View → Visible columns →
+  Reset columns** restores the defaults. The arranged order is remembered between sessions.
   Folder sizes are the total size of everything inside them. Hidden and system items are shown
   dimmed. Rows carry Explorer's own icon for each file type (a PDF looks like a PDF, an executable
   like an executable). `Ctrl+click` adds or removes a row, `Shift+click` selects a range, and
   `Ctrl+A` selects everything.
 - **Right pane** (F2) — two tabs. **Preview** shows the selected item: text files with an editor;
-  images; folders; PDFs and Word/ODF/spreadsheet/presentation documents as their extracted text;
-  videos and other shell-known formats as Explorer's thumbnail; and audio files with their title,
-  artist, album, stream details and cover art. Formats with no preview show a card naming the file
-  type with a collapsed **Show the first bytes as a hex dump** disclosure underneath. **Content**
-  lists the matching files and lines from the content search. Drag its left edge to resize it; the
-  pane is clamped so the result list always keeps its place and can never be hidden behind it.
+  images; folders; PDFs as their first rendered page (with the page count); Word/ODF/spreadsheet/
+  presentation documents as extracted text; videos and other shell-known formats as Explorer's
+  thumbnail; and audio files with their title, artist, album, stream details and cover art.
+  Formats with no preview show a card naming the file type with a collapsed **Show the first bytes
+  as a hex dump** disclosure underneath. **Content** lists the matching files and lines from the
+  content search. Drag its left edge to resize it; the pane is clamped so the result list always
+  keeps its place and can never be hidden behind it.
 - **Status bar** — number of results and their total size, search time, and one indicator per drive:
   `…` waiting, `45%` reading the MFT, `1,234,567` entries found by a folder scan so far,
   `✔` ready, `⟳` refreshing in the background, `✖` failed (hover for details). The hover text

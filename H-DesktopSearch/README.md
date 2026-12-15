@@ -52,16 +52,19 @@ filters millions of entries on every keystroke.
   | `regex:^\d{4}-` | names matching a regular expression |
 
 - **Preview and edit.** Text files open in an inline editor (Ctrl+S saves, keeping the encoding and
-  line endings); images and folder listings preview too. PDF, Word, spreadsheet and presentation
-  files preview their text, videos show Explorer's thumbnail, and audio files show their tags and
-  cover art; other formats keep a typed card with the first bytes behind a collapsed hex dump.
+  line endings); images and folder listings preview too. PDFs render as a real document page,
+  Word/spreadsheet/presentation files preview their text, videos show Explorer's thumbnail, and
+  audio files show their tags and cover art; other formats keep a typed card with the first bytes
+  behind a collapsed hex dump.
 - **The results are always in view.** The preview/content pane is resizable but clamped, so a
   dragged or remembered width can never hide the result list.
 - **Shell actions.** Open, show in folder, Properties, copy path or name, open in an external editor.
 - **Multi-selection and maintenance.** Ctrl/Shift-click, select all/none/invert, delete with one
   confirmation, bulk rename with a checked preview, CSV export and a printable result list.
-- **A result table you can shape.** Add File Extension, Attributes and Type columns, choose automatic
-  units, date formats and window font size, and keep the filters and columns between sessions.
+- **A result table you can shape.** Every header sorts (click to sort, click again to reverse),
+  drag headers to rearrange columns, and reset columns from **View**; add Extension, Attributes and
+  Type columns, choose automatic units, date formats and window font size, and keep the filters,
+  columns and column order between sessions.
 - **Quick search bar (Windows).** Press **Alt+Space** anywhere for a launcher-style search box that
   ranks programs and close matches first. H-DesktopSearch keeps running in the notification area
   when its window is closed.

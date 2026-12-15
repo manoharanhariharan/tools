@@ -318,17 +318,15 @@ fn paint(ui: &egui::Ui, rect: Rect, response: &egui::Response, enabled: bool, on
 fn paint_icon(ui: &egui::Ui, rect: Rect, icon: Icon, enabled: bool) {
     // A disabled control is dimmed but still legible: at a glance the ribbon shows which
     // commands exist, and a vanishing icon reads as a rendering fault.
-    let color = if enabled {
-        theme::accent()
-    } else {
-        theme::muted()
-    };
-    // A 24×24 box centred horizontally, with its top just under the button's top edge.
     let icon_rect = Rect::from_min_size(
         rect.center_top() + Vec2::new(-12.0, 5.0),
         Vec2::new(24.0, 24.0),
     );
-    icons::paint(ui.painter(), icon_rect, icon, color);
+    if enabled {
+        icons::paint_colorful(ui.painter(), icon_rect, icon);
+    } else {
+        icons::paint(ui.painter(), icon_rect, icon, theme::muted());
+    }
 }
 
 fn paint_label(ui: &egui::Ui, rect: Rect, label: &str, enabled: bool) {

@@ -13,6 +13,49 @@ use std::io::{Cursor, Read};
 pub const MAX_DOCUMENT_BYTES: u64 = 64 * 1024 * 1024;
 /// Most characters kept from an extracted document, so a huge book cannot slow the pane down.
 const MAX_TEXT_CHARS: usize = 250_000;
+/// Width the first PDF page is rendered at, before it is scaled to the pane.
+const PDF_PAGE_WIDTH: f32 = 900.0;
+/// Height cap for very tall pages; the preview pane is never that tall.
+const PDF_PAGE_MAX_HEIGHT: f32 = 1400.0;
+
+/// Renders the first page of a PDF as a page image.
+///
+/// Returns `(width, height, rgba, page_count)`. `pdf-render` is a pure-Rust rasterizer, so the
+/// preview does not depend on a PDF viewer, a shell extension or a browser being installed.
+pub fn pdf_page(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>, usize)> {
+    use pdf_interpret::InterpreterSettings;
+    use pdf_interpret::pdf_syntax::Pdf;
+    use pdf_render::{RenderSettings, render};
+    use vello_cpu::color::palette::css::WHITE;
+
+    let pdf = Pdf::new(bytes.to_vec()).ok()?;
+    let pages = pdf.pages();
+    let page = pages.iter().next()?;
+    let (width, height) = page.render_dimensions();
+    if !(width.is_finite() && height.is_finite()) || width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    let scale = (PDF_PAGE_WIDTH / width)
+        .min(PDF_PAGE_MAX_HEIGHT / height)
+        .clamp(0.2, 3.0);
+    let settings = RenderSettings {
+        x_scale: scale,
+        y_scale: scale,
+        bg_color: WHITE,
+        ..Default::default()
+    };
+    let pixmap = render(page, &InterpreterSettings::default(), &settings);
+    let (pixel_width, pixel_height) = (pixmap.width() as usize, pixmap.height() as usize);
+    if pixel_width == 0 || pixel_height == 0 {
+        return None;
+    }
+    Some((
+        pixel_width,
+        pixel_height,
+        pixmap.data_as_u8_slice().to_vec(),
+        pages.len(),
+    ))
+}
 
 /// Extracts the text layer of a PDF.
 ///
@@ -490,6 +533,22 @@ mod tests {
         let (text, truncated) = pdf_text(&pdf).expect("a text layer");
         assert!(text.contains("Hello preview"), "{text:?}");
         assert!(!truncated);
+    }
+
+    #[test]
+    fn the_first_pdf_page_renders_to_rgba() {
+        let pdf = one_page_pdf("Rendered page");
+        let (width, height, rgba, pages) = pdf_page(&pdf).expect("a rendered page");
+        assert!(width > 100 && height > 100, "{width}x{height}");
+        assert_eq!(rgba.len(), width * height * 4);
+        assert_eq!(pages, 1);
+        assert!(
+            rgba.as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[0] < 240 || p[1] < 240 || p[2] < 240),
+            "the page has drawn content"
+        );
     }
 
     #[test]

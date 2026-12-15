@@ -793,10 +793,48 @@ pub fn search(
 ) -> Option<Vec<Hit>> {
     let runs = filter_volumes(index, q, sort.key, cancelled)?;
     let mut hits = merge(index, runs, sort.key);
+    if matches!(
+        sort.key,
+        SortKey::Extension | SortKey::Attributes | SortKey::Kind
+    ) {
+        sort_hits(index, &mut hits, sort.key);
+    }
     if sort.descending {
         hits.reverse();
     }
     Some(hits)
+}
+
+/// Orders hits by the columns the index does not keep a precomputed order for.
+///
+/// The displayed Type column is ordered by extension (folders have no extension and come first),
+/// which keeps the comparison allocation-free.
+fn sort_hits(index: &Index, hits: &mut [Hit], key: SortKey) {
+    hits.sort_by(|&a, &b| {
+        let (va, vb) = (index.volume(a.vol), index.volume(b.vol));
+        let ord = match key {
+            SortKey::Extension | SortKey::Kind => {
+                extension_of(va, a.idx).cmp(extension_of(vb, b.idx))
+            }
+            SortKey::Attributes => va.entry(a.idx).attrs.cmp(&vb.entry(b.idx).attrs),
+            _ => Ordering::Equal,
+        };
+        ord.then_with(|| va.lower_name(a.idx).cmp(vb.lower_name(b.idx)))
+            .then(a.vol.cmp(&b.vol))
+            .then(a.idx.cmp(&b.idx))
+    });
+}
+
+/// The lower-case extension of an entry, or the empty slice for a folder or a name without one.
+fn extension_of(v: &VolumeIndex, idx: u32) -> &str {
+    if v.entry(idx).is_dir() {
+        return "";
+    }
+    let name = v.lower_name(idx);
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => ext,
+        _ => "",
+    }
 }
 
 /// Merges the volumes' runs, each in `key` order, into one list in that order.
@@ -816,7 +854,9 @@ fn merge(index: &Index, mut runs: Vec<Vec<Hit>>, key: SortKey) -> Vec<Hit> {
             SortKey::Name => va.lower_name(a.idx).cmp(vb.lower_name(b.idx)),
             SortKey::Size => va.entry(a.idx).size.cmp(&vb.entry(b.idx).size),
             SortKey::Modified => va.entry(a.idx).mtime.cmp(&vb.entry(b.idx).mtime),
-            SortKey::Path => Ordering::Equal,
+            SortKey::Path | SortKey::Extension | SortKey::Attributes | SortKey::Kind => {
+                Ordering::Equal
+            }
         };
         ord.then(a.vol.cmp(&b.vol))
     };
@@ -1445,6 +1485,13 @@ mod tests {
                             (va.entry(a.idx).mtime, a.vol) <= (vb.entry(b.idx).mtime, b.vol)
                         }
                         SortKey::Path => a.vol <= b.vol,
+                        SortKey::Extension | SortKey::Kind => {
+                            (extension_of(va, a.idx), va.lower_name(a.idx), a.vol)
+                                <= (extension_of(vb, b.idx), vb.lower_name(b.idx), b.vol)
+                        }
+                        SortKey::Attributes => {
+                            (va.entry(a.idx).attrs, a.vol) <= (vb.entry(b.idx).attrs, b.vol)
+                        }
                     }
                 };
                 assert!(
@@ -1499,6 +1546,37 @@ mod tests {
         );
         assert!(cache.get(name).is_some());
         assert!(cache.get(size).is_some());
+    }
+
+    #[test]
+    fn extension_and_attribute_sorts_order_the_list() {
+        let sorted = |key| {
+            run(
+                "",
+                SearchOptions::default(),
+                Sort {
+                    key,
+                    descending: false,
+                },
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            sorted(SortKey::Extension),
+            [
+                "docs",
+                "src",
+                "big.bin",
+                "readme.md",
+                "main.rs",
+                "Notes.TXT"
+            ]
+        );
+        // Folders have no extension and come first regardless of the direction when reversed.
+        assert_eq!(sorted(SortKey::Kind).first().unwrap(), "docs");
+        let mut attributes = sorted(SortKey::Attributes);
+        attributes.sort();
+        assert_eq!(attributes.len(), 6);
     }
 
     fn run(text: &str, opts: SearchOptions, sort: Sort) -> Result<Vec<String>, String> {

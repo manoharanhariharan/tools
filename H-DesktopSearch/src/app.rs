@@ -44,6 +44,7 @@ const KEY_EXTRA_FOLDERS: &str = "extra_folders";
 const KEY_CONTENT_MAX_MB: &str = "content_max_mb";
 const KEY_CONTENT_MATCHES: &str = "content_matches";
 const KEY_COLUMNS: &str = "columns";
+const KEY_COLUMN_ORDER: &str = "column_order";
 const KEY_TYPES: &str = "file_types";
 const KEY_KINDS: &str = "included_kinds";
 const KEY_RIBBON_TAB: &str = "ribbon_tab";
@@ -389,14 +390,16 @@ impl ColumnKind {
         }
     }
 
-    /// The key this column sorts by, if the index keeps one.
-    fn sort_key(self) -> Option<SortKey> {
+    /// The key this column sorts by.
+    fn sort_key(self) -> SortKey {
         match self {
-            ColumnKind::Name => Some(SortKey::Name),
-            ColumnKind::Folder => Some(SortKey::Path),
-            ColumnKind::Size => Some(SortKey::Size),
-            ColumnKind::Modified => Some(SortKey::Modified),
-            _ => None,
+            ColumnKind::Name => SortKey::Name,
+            ColumnKind::Folder => SortKey::Path,
+            ColumnKind::Size => SortKey::Size,
+            ColumnKind::Modified => SortKey::Modified,
+            ColumnKind::Extension => SortKey::Extension,
+            ColumnKind::Attributes => SortKey::Attributes,
+            ColumnKind::Kind => SortKey::Kind,
         }
     }
 
@@ -424,6 +427,26 @@ impl ColumnKind {
             ColumnKind::Attributes => (95.0, 60.0),
             ColumnKind::Kind => (110.0, 60.0),
         }
+    }
+
+    /// The letter that stores this column in the settings string.
+    fn key_char(self) -> char {
+        match self {
+            ColumnKind::Name => 'n',
+            ColumnKind::Folder => 'p',
+            ColumnKind::Size => 's',
+            ColumnKind::Modified => 'm',
+            ColumnKind::Extension => 'e',
+            ColumnKind::Attributes => 'a',
+            ColumnKind::Kind => 't',
+        }
+    }
+
+    /// The column a stored letter names.
+    fn from_key_char(c: char) -> Option<ColumnKind> {
+        ColumnKind::ALL
+            .into_iter()
+            .find(|kind| kind.key_char() == c)
     }
 }
 
@@ -455,51 +478,19 @@ impl Columns {
         }
     }
 
-    /// The visible columns in their fixed order; never empty, so the table always has a column.
-    fn visible(self) -> Vec<ColumnKind> {
-        let list: Vec<ColumnKind> = ColumnKind::ALL
-            .into_iter()
-            .filter(|kind| self.shows(*kind))
-            .collect();
-        if list.is_empty() {
-            vec![ColumnKind::Name]
-        } else {
-            list
-        }
-    }
-
     fn encode(self) -> String {
         ColumnKind::ALL
             .into_iter()
             .filter(|kind| self.shows(*kind))
-            .map(|kind| match kind {
-                ColumnKind::Name => 'n',
-                ColumnKind::Folder => 'p',
-                ColumnKind::Size => 's',
-                ColumnKind::Modified => 'm',
-                ColumnKind::Extension => 'e',
-                ColumnKind::Attributes => 'a',
-                ColumnKind::Kind => 't',
-            })
+            .map(ColumnKind::key_char)
             .collect()
     }
 
     fn decode(text: &str) -> Self {
         let mut columns = Columns(0);
         for c in text.chars() {
-            for kind in ColumnKind::ALL {
-                let key = match kind {
-                    ColumnKind::Name => 'n',
-                    ColumnKind::Folder => 'p',
-                    ColumnKind::Size => 's',
-                    ColumnKind::Modified => 'm',
-                    ColumnKind::Extension => 'e',
-                    ColumnKind::Attributes => 'a',
-                    ColumnKind::Kind => 't',
-                };
-                if c == key {
-                    columns.set(kind, true);
-                }
+            if let Some(kind) = ColumnKind::from_key_char(c) {
+                columns.set(kind, true);
             }
         }
         if columns.0 == 0 {
@@ -678,6 +669,10 @@ pub struct HDesktopSearchApp {
     /// The ribbon tab and the columns the result table shows.
     tab: Tab,
     columns: Columns,
+    /// The order the user arranged the columns in, remembered between sessions.
+    column_order: Vec<ColumnKind>,
+    /// The column being dragged in the results header, if any.
+    dragging_column: Option<ColumnKind>,
     auto_unit: bool,
     time_format: TimeFormat,
     right_tab: RightTab,
@@ -819,6 +814,9 @@ impl HDesktopSearchApp {
         let columns = get(KEY_COLUMNS)
             .map(|s| Columns::decode(&s))
             .unwrap_or_default();
+        let column_order = get(KEY_COLUMN_ORDER)
+            .map(|s| decode_column_order(&s))
+            .unwrap_or_else(|| ColumnKind::ALL.to_vec());
         let auto_unit = get(KEY_AUTO_UNIT).is_none_or(|s| s == "1");
         let time_format = get(KEY_TIME_FORMAT)
             .map(|s| TimeFormat::from_key(&s))
@@ -928,6 +926,8 @@ impl HDesktopSearchApp {
             shown_bytes: None,
             tab,
             columns,
+            column_order,
+            dragging_column: None,
             auto_unit,
             time_format,
             right_tab,
@@ -2770,20 +2770,6 @@ impl HDesktopSearchApp {
         });
         ribbon::group_gap(ui);
         ribbon::group(ui, "My searches", |ui| {
-            if ribbon::button(
-                ui,
-                Icon::Star,
-                "Save search",
-                !self.query.trim().is_empty(),
-                "Remember the current search under a name",
-            ) {
-                self.save_search = Some(TextDialog::new(
-                    "Save search",
-                    "Name of this search:",
-                    "e.g. Invoices",
-                    "",
-                ));
-            }
             let picked =
                 ribbon::menu_button(ui, Icon::Star, "My searches", "Load a saved search", |ui| {
                     if self.saved_searches.is_empty() {
@@ -3047,7 +3033,7 @@ impl HDesktopSearchApp {
                 "Choose the columns of the result list",
                 |ui| {
                     let mut columns = self.columns;
-                    for kind in ColumnKind::ALL {
+                    for kind in self.column_order.clone() {
                         let mut on = columns.shows(kind);
                         if ui.checkbox(&mut on, kind.label()).changed() {
                             columns.set(kind, on);
@@ -3057,6 +3043,16 @@ impl HDesktopSearchApp {
                         columns.set(ColumnKind::Name, true);
                     }
                     self.columns = columns;
+                    ui.separator();
+                    if ui
+                        .button("Reset columns")
+                        .on_hover_text("Show the default columns in their default order")
+                        .clicked()
+                    {
+                        self.columns = Columns::default();
+                        self.column_order = ColumnKind::ALL.to_vec();
+                        ui.close();
+                    }
                 },
             );
         });
@@ -3223,6 +3219,9 @@ impl HDesktopSearchApp {
                     SortKey::Path,
                     SortKey::Size,
                     SortKey::Modified,
+                    SortKey::Extension,
+                    SortKey::Attributes,
+                    SortKey::Kind,
                 ] {
                     if ui
                         .selectable_label(self.sort.key == key, sort_label(key))
@@ -3302,7 +3301,8 @@ impl HDesktopSearchApp {
                         let (magnifier, _) = ui
                             .allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
                         icons::paint(ui.painter(), magnifier, Icon::Search, theme::accent());
-                        let toggles = 3.0 * 26.0 + 4.0 * ui.spacing().item_spacing.x;
+                        let toggles =
+                            3.0 * 26.0 + 22.0 + 5.0 * ui.spacing().item_spacing.x;
                         let width = (ui.available_width() - toggles).max(120.0);
                         let response = ui.add_sized(
                             [width, 24.0],
@@ -3320,8 +3320,26 @@ impl HDesktopSearchApp {
                             self.focus_search = false;
                         }
                         let mut changed = response.changed();
-                        let mut toggle = |on: &mut bool, label: &str, tip: &str| {
-                            let response = ui
+                        // Saving a search belongs beside the search it saves, not at the far
+                        // end of the ribbon.
+                        let (save_rect, save) = ui
+                            .allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
+                        let save_color = if self.query.trim().is_empty() {
+                            theme::faint()
+                        } else {
+                            theme::accent()
+                        };
+                        icons::paint(ui.painter(), save_rect.shrink(3.0), Icon::Star, save_color);
+                        let save = save.on_hover_text("Save this search");
+                        if save.clicked() && !self.query.trim().is_empty() {
+                            self.save_search = Some(TextDialog::new(
+                                "Save search",
+                                "Name of this search:",
+                                "e.g. Invoices",
+                                "",
+                            ));
+                        }
+                        let mut toggle = |on: &mut bool, label: &str, tip: &str| {                            let response = ui
                                 .add(
                                     egui::Button::new(RichText::new(label).monospace())
                                         .selected(*on)
@@ -3636,7 +3654,7 @@ impl HDesktopSearchApp {
             return;
         }
 
-        let columns = self.columns.visible();
+        let columns = visible_columns(self.columns, &self.column_order);
         let row_height = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
         self.visible_rows = ((ui.available_height() - 24.0) / row_height).max(1.0) as usize;
         let mut clicked: Option<(usize, Modifiers)> = None;
@@ -3649,6 +3667,8 @@ impl HDesktopSearchApp {
         let weak = ui.visuals().weak_text_color();
         // The table fills the body it is given, so its columns are sized before it takes the UI.
         let widths = column_widths(&columns, ui.available_width());
+        let mut dragging = self.dragging_column;
+        let mut reorder: Option<(ColumnKind, ColumnKind)> = None;
         let mut table = TableBuilder::new(ui)
             .striped(true)
             .resizable(true)
@@ -3686,36 +3706,69 @@ impl HDesktopSearchApp {
                                 Stroke::new(1.0, theme::grid()),
                             );
                         }
-                        let text = RichText::new(kind.label()).strong();
-                        match kind.sort_key() {
-                            Some(key) => {
-                                if ui
-                                    .add(egui::Button::new(text).frame(false))
-                                    .on_hover_text("Sort by this column")
-                                    .clicked()
-                                {
-                                    header_click = Some(key);
-                                }
-                                if sort.key == key {
-                                    let (rect, marker) = ui.allocate_exact_size(
-                                        egui::vec2(8.0, 8.0),
-                                        egui::Sense::click(),
-                                    );
-                                    icons::paint_triangle(
-                                        ui.painter(),
-                                        rect,
-                                        !sort.descending,
-                                        theme::accent(),
-                                    );
-                                    if marker.clicked() {
-                                        header_click = Some(key);
-                                    }
-                                }
-                            }
-                            None => {
-                                ui.label(text);
-                            }
+                        let key = kind.sort_key();
+                        let hit = cell.shrink2(egui::vec2(3.0, 0.0));
+                        let response = ui.interact(
+                            hit,
+                            ui.scope_id().with(("column_header", position)),
+                            egui::Sense::click_and_drag(),
+                        );
+                        if ui.input(|i| i.pointer.any_released()) {
+                            dragging = None;
                         }
+                        if dragging == Some(*kind) {
+                            ui.painter().rect_filled(hit, 2.0, theme::accent_dim());
+                        } else if response.hovered() {
+                            ui.painter().rect_filled(hit, 2.0, theme::widget_hover());
+                        }
+                        let text_color = if sort.key == key {
+                            theme::accent()
+                        } else {
+                            theme::text()
+                        };
+                        ui.painter().text(
+                            egui::pos2(hit.left() + 4.0, hit.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            kind.label(),
+                            egui::FontId::proportional(13.0),
+                            text_color,
+                        );
+                        if sort.key == key {
+                            let marker = egui::Rect::from_center_size(
+                                egui::pos2(hit.right() - 8.0, hit.center().y),
+                                egui::vec2(8.0, 8.0),
+                            );
+                            icons::paint_triangle(
+                                ui.painter(),
+                                marker,
+                                !sort.descending,
+                                theme::accent(),
+                            );
+                        }
+                        if response.clicked() {
+                            header_click = Some(key);
+                        }
+                        if response.drag_started() {
+                            dragging = Some(*kind);
+                        }
+                        if response.drag_stopped() {
+                            dragging = None;
+                        }
+                        if response.hovered()
+                            && let Some(source) = dragging
+                            && source != *kind
+                            && ui.input(|i| i.pointer.any_down())
+                        {
+                            reorder = Some((source, *kind));
+                        }
+                        let cursor = if dragging.is_some() {
+                            egui::CursorIcon::Grabbing
+                        } else {
+                            egui::CursorIcon::Grab
+                        };
+                        response
+                            .on_hover_cursor(cursor)
+                            .on_hover_text("Click to sort · drag to reorder");
                     });
                 }
             })
@@ -3859,6 +3912,10 @@ impl HDesktopSearchApp {
                 });
             });
 
+        if let Some((from, to)) = reorder {
+            move_column(&mut self.column_order, from, to);
+        }
+        self.dragging_column = dragging;
         if let Some(key) = header_click {
             self.sort = if self.sort.key == key {
                 Sort {
@@ -4920,6 +4977,9 @@ fn sort_label(key: SortKey) -> &'static str {
         SortKey::Path => "Folder path",
         SortKey::Size => "Size",
         SortKey::Modified => "Last modified",
+        SortKey::Extension => "Extension",
+        SortKey::Attributes => "Attributes",
+        SortKey::Kind => "Type",
     }
 }
 
@@ -5039,6 +5099,60 @@ fn attributes_text(attrs: u32) -> String {
 }
 
 /// The type shown in the "Type" column: "File folder" or "<EXT> File".
+/// The visible columns in the user's order; never empty, so the table always has a column.
+fn visible_columns(columns: Columns, order: &[ColumnKind]) -> Vec<ColumnKind> {
+    let list: Vec<ColumnKind> = order
+        .iter()
+        .copied()
+        .filter(|kind| columns.shows(*kind))
+        .collect();
+    if list.is_empty() {
+        vec![ColumnKind::Name]
+    } else {
+        list
+    }
+}
+
+/// Stores the column order as the same one-letter keys the visibility string uses.
+fn encode_column_order(order: &[ColumnKind]) -> String {
+    order.iter().map(|kind| kind.key_char()).collect()
+}
+
+/// Reads a stored column order, keeping every known column exactly once and appending any that
+/// the saved value does not mention.
+fn decode_column_order(text: &str) -> Vec<ColumnKind> {
+    let mut order = Vec::with_capacity(ColumnKind::ALL.len());
+    for c in text.chars() {
+        if let Some(kind) = ColumnKind::from_key_char(c)
+            && !order.contains(&kind)
+        {
+            order.push(kind);
+        }
+    }
+    for kind in ColumnKind::ALL {
+        if !order.contains(&kind) {
+            order.push(kind);
+        }
+    }
+    order
+}
+
+/// Moves `from` so it sits where `to` was. A rightward drag lands after the target and a
+/// leftward one before it, which is what the pointer movement reads as.
+fn move_column(order: &mut Vec<ColumnKind>, from: ColumnKind, to: ColumnKind) {
+    let Some(from_at) = order.iter().position(|kind| *kind == from) else {
+        return;
+    };
+    let Some(to_at) = order.iter().position(|kind| *kind == to) else {
+        return;
+    };
+    if from_at == to_at {
+        return;
+    }
+    let moved = order.remove(from_at);
+    order.insert(to_at.min(order.len()), moved);
+}
+
 /// The index of the column that absorbs the table's free width.
 ///
 /// The folder path flexes first: names keep a readable width of their own, and the fixed columns
@@ -5220,6 +5334,7 @@ fn show_content(ui: &mut egui::Ui, content: &mut Content, shell_icons: &mut Shel
     match content {
         Content::Image(image) => upload_preview(ui.ctx(), image),
         Content::Thumbnail { image, .. } => upload_preview(ui.ctx(), image),
+        Content::PdfPage { image, .. } => upload_preview(ui.ctx(), image),
         Content::Audio {
             image: Some(image), ..
         } => upload_preview(ui.ctx(), image),
@@ -5249,6 +5364,46 @@ fn show_content(ui: &mut egui::Ui, content: &mut Content, shell_icons: &mut Shel
                             .maintain_aspect_ratio(true),
                     );
                 });
+            }
+        }
+        Content::PdfPage { pages, image } => {
+            if let Some(texture) = &image.texture {
+                let avail = ui.available_size();
+                let max = egui::vec2((avail.x - 28.0).max(120.0), (avail.y - 64.0).max(120.0));
+                egui::ScrollArea::both()
+                    .auto_shrink(false)
+                    .id_salt("preview_pdf")
+                    .show(ui, |ui| {
+                        ui.vertical_centered(|ui| {
+                            egui::Frame::new()
+                                .fill(Color32::WHITE)
+                                .stroke(Stroke::new(1.0, theme::border_light()))
+                                .corner_radius(2)
+                                .inner_margin(4)
+                                .shadow(egui::epaint::Shadow {
+                                    offset: [0, 1],
+                                    blur: 4,
+                                    spread: 0,
+                                    color: Color32::from_black_alpha(28),
+                                })
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::Image::new(texture)
+                                            .max_size(max)
+                                            .maintain_aspect_ratio(true),
+                                    );
+                                });
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "PDF document  ·  page 1 of {}",
+                                    group_digits(*pages)
+                                ))
+                                .small()
+                                .color(theme::muted()),
+                            );
+                        });
+                    });
             }
         }
         Content::Thumbnail { kind, image } => {
@@ -5534,6 +5689,9 @@ fn encode_sort(s: Sort) -> String {
         SortKey::Path => "path",
         SortKey::Size => "size",
         SortKey::Modified => "modified",
+        SortKey::Extension => "extension",
+        SortKey::Attributes => "attributes",
+        SortKey::Kind => "type",
     };
     format!("{key}:{}", if s.descending { "desc" } else { "asc" })
 }
@@ -5544,6 +5702,9 @@ fn decode_sort(s: &str) -> Sort {
         "path" => SortKey::Path,
         "size" => SortKey::Size,
         "modified" => SortKey::Modified,
+        "extension" => SortKey::Extension,
+        "attributes" => SortKey::Attributes,
+        "type" => SortKey::Kind,
         _ => SortKey::Name,
     };
     Sort {
@@ -5690,6 +5851,7 @@ impl eframe::App for HDesktopSearchApp {
             self.content_options.max_matches.to_string(),
         );
         storage.set_string(KEY_COLUMNS, self.columns.encode());
+        storage.set_string(KEY_COLUMN_ORDER, encode_column_order(&self.column_order));
         let mut kinds = String::new();
         if self.include_files {
             kinds.push('f');
@@ -5980,7 +6142,10 @@ mod tests {
         assert_eq!(Columns::decode(&columns.encode()), columns);
 
         let empty = Columns(0);
-        assert_eq!(empty.visible(), vec![ColumnKind::Name]);
+        assert_eq!(
+            visible_columns(empty, &ColumnKind::ALL),
+            vec![ColumnKind::Name]
+        );
     }
 
     #[test]
@@ -6083,6 +6248,70 @@ mod tests {
     }
 
     /// The preview pane can be widened, but never far enough to squeeze the results away.
+    #[test]
+    fn column_order_round_trips_and_can_be_rearranged() {
+        let all = ColumnKind::ALL.to_vec();
+        assert_eq!(decode_column_order(&encode_column_order(&all)), all);
+
+        // Dropping a column onto a target moves it after a rightward drag and before a
+        // leftward one.
+        let mut order = all.clone();
+        move_column(&mut order, ColumnKind::Name, ColumnKind::Size);
+        assert_eq!(
+            order[..4],
+            [
+                ColumnKind::Folder,
+                ColumnKind::Size,
+                ColumnKind::Name,
+                ColumnKind::Modified
+            ]
+        );
+        let mut order = all.clone();
+        move_column(&mut order, ColumnKind::Kind, ColumnKind::Name);
+        assert_eq!(order[0], ColumnKind::Kind);
+        assert_eq!(order[1], ColumnKind::Name);
+
+        // A stored order missing columns appends them, so no column can be lost.
+        assert_eq!(
+            decode_column_order("nm"),
+            [
+                ColumnKind::Name,
+                ColumnKind::Modified,
+                ColumnKind::Folder,
+                ColumnKind::Size,
+                ColumnKind::Extension,
+                ColumnKind::Attributes,
+                ColumnKind::Kind
+            ]
+        );
+
+        // Visibility follows the arranged order, never the fixed one.
+        let visible = visible_columns(
+            Columns::default(),
+            &[ColumnKind::Size, ColumnKind::Name, ColumnKind::Kind],
+        );
+        assert_eq!(visible, vec![ColumnKind::Size, ColumnKind::Name]);
+    }
+
+    /// Every header can be clicked to sort, and the two extra sort keys survive a restart.
+    #[test]
+    fn every_column_has_a_sort_key() {
+        for kind in ColumnKind::ALL {
+            let key = kind.sort_key();
+            assert_eq!(
+                decode_sort(&encode_sort(Sort {
+                    key,
+                    descending: true,
+                }))
+                .key,
+                key
+            );
+        }
+        assert_eq!(sort_label(SortKey::Extension), "Extension");
+        assert_eq!(sort_label(SortKey::Attributes), "Attributes");
+        assert_eq!(sort_label(SortKey::Kind), "Type");
+    }
+
     #[test]
     fn the_preview_pane_never_hides_the_results() {
         for width in [640.0_f32, 900.0, 1200.0, 1856.0, 3840.0] {

@@ -8,14 +8,22 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- Real previews for known document and media types in the right pane: PDFs, Word (`.docx`/`.odt`),
-  spreadsheets (`.xlsx`) and presentations (`.pptx`) preview their extracted text; videos and
-  other shell-known formats show Explorer's thumbnail; audio files show their tags (title, artist,
-  album), duration/rate/bitrate and embedded cover art; images still decode directly, with other
-  image formats (SVG, TIFF, HEIC) using the shell thumbnail. Files with no handler or readable
-  content fall back to a typed card.
+- Real previews for known document and media types in the right pane: PDFs render their first page
+  as a document image (`pdf-render`, pure Rust) with the page count underneath; Word
+  (`.docx`/`.odt`), spreadsheets (`.xlsx`) and presentations (`.pptx`) preview their extracted
+  text; videos and other shell-known formats show Explorer's thumbnail; audio files show their
+  tags (title, artist, album), duration/rate/bitrate and embedded cover art; images still decode
+  directly, with other image formats (SVG, TIFF, HEIC) using the shell thumbnail. Files with no
+  handler or readable content fall back to a typed card.
 - Windows shell thumbnail extraction (`src/thumbnails.rs`, `IShellItemImageFactory::GetImage`),
-  document text extraction (`src/documents.rs`), and audio tag/cover reading (`src/media.rs`).
+  PDF page rendering (`pdf-render`), document text extraction (`src/documents.rs`), and audio
+  tag/cover reading (`src/media.rs`).
+- Every result header is clickable and sortable, including Extension, Attributes and Type (sorted
+  after filtering); drag a header onto another to rearrange the columns, and **View → Visible
+  columns → Reset columns** restores the default columns and order. The arranged order is
+  remembered between sessions.
+- **Save search** moved from the ribbon to a star button beside the search text, where the search
+  it saves is being typed.
 - Native Windows file icons in the results table: each row asks Explorer for the icon of its file
   type (`SHGetFileInfoW` with `SHGFI_USEFILEATTRIBUTES`), rasterises it to RGBA and caches one
   texture per extension and size (16 px, or 32 px on a dense screen). A PDF now looks like a PDF
@@ -61,6 +69,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Ribbon icons are multi-coloured (golden folders and stars, white pages with coloured document
+  marks, green refresh, orange sizes, red delete, …) instead of one accent-coloured outline set,
+  matching the reference's colourful toolbar look.
 - The top-level menu is now a proper tab strip: **File** is an accent-filled tab opening the file
   menu, **Home/Operations/View/Options** are padded tab elements with a filled, outlined active tab
   that opens onto the ribbon surface, and the strip has clear spacing and tab hover states. The

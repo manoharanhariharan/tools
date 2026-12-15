@@ -108,6 +108,126 @@ fn extension(name: &str) -> Option<String> {
     Some(name[dot + 1..].to_ascii_lowercase())
 }
 
+/// A saturated colour for each ribbon command, so the ribbon reads as a colourful row instead of
+/// one accent-coloured set. The colours stay legible on both the light and dark presets.
+fn ribbon_color(icon: Icon) -> Color32 {
+    let rgb = Color32::from_rgb;
+    match icon {
+        Icon::Document
+        | Icon::Text
+        | Icon::Copy
+        | Icon::NewFile
+        | Icon::NewInstance
+        | Icon::Exe => rgb(0x3B, 0x82, 0xF6),
+        Icon::Folder | Icon::FolderFile | Icon::Archive | Icon::Zip => rgb(0xE8, 0xA3, 0x1F),
+        Icon::Filter | Icon::Sort | Icon::Code => rgb(0x8E, 0x5C, 0xF0),
+        Icon::Content | Icon::Search | Icon::Image | Icon::SelectAll | Icon::SelectNone => {
+            rgb(0x2D, 0x9C, 0xDB)
+        }
+        Icon::Refresh | Icon::Export | Icon::Open | Icon::Plus => rgb(0x27, 0xAE, 0x60),
+        Icon::Calendar => rgb(0x3B, 0x82, 0xF6),
+        Icon::Size | Icon::Ascending | Icon::Descending | Icon::Edit | Icon::Rename => {
+            rgb(0xF2, 0x99, 0x4A)
+        }
+        Icon::Panel => rgb(0x2F, 0x80, 0xED),
+        Icon::Star | Icon::Slides => rgb(0xF2, 0xC9, 0x4C),
+        Icon::Gear | Icon::Admin | Icon::Print => rgb(0x6B, 0x7A, 0x8C),
+        Icon::Question => rgb(0x1F, 0xA8, 0x8A),
+        Icon::Delete => rgb(0xEB, 0x57, 0x57),
+        Icon::Video | Icon::Audio => rgb(0x9B, 0x51, 0xE0),
+        Icon::Pdf => rgb(0xE0, 0x3B, 0x3B),
+        Icon::Word => rgb(0x2F, 0x6F, 0xE0),
+        Icon::Sheet => rgb(0x27, 0xAE, 0x60),
+        Icon::Unknown => rgb(0x8A, 0x94, 0xA6),
+    }
+}
+
+/// Paints an icon in its own ribbon colours, with a white page and filled accents where that
+/// reads better than a single-colour line drawing.
+pub fn paint_colorful(painter: &egui::Painter, rect: Rect, icon: Icon) {
+    let base = ribbon_color(icon);
+    match icon {
+        Icon::Folder => colored_folder(painter, rect),
+        Icon::FolderFile => colored_folder_file(painter, rect),
+        Icon::Star => colored_star(painter, rect, base),
+        Icon::Document | Icon::Pdf | Icon::Word | Icon::Sheet | Icon::Slides => {
+            fill_page(painter, rect);
+            paint(painter, rect, icon, base);
+        }
+        _ => paint(painter, rect, icon, base),
+    }
+}
+
+/// The page shape used by [`page`], filled white so a document icon stands out from the ribbon.
+fn fill_page(painter: &egui::Painter, rect: Rect) {
+    filled(
+        painter,
+        rect,
+        &[
+            (0.28, 0.10),
+            (0.60, 0.10),
+            (0.74, 0.24),
+            (0.74, 0.90),
+            (0.28, 0.90),
+        ],
+        Color32::WHITE,
+    );
+}
+
+fn colored_folder(painter: &egui::Painter, rect: Rect) {
+    let shape = [
+        (0.10, 0.30),
+        (0.38, 0.30),
+        (0.46, 0.40),
+        (0.90, 0.40),
+        (0.90, 0.78),
+        (0.10, 0.78),
+    ];
+    filled(painter, rect, &shape, Color32::from_rgb(0xFF, 0xC8, 0x4B));
+    outline(painter, rect, &shape, Color32::from_rgb(0xC9, 0x87, 0x0B));
+}
+
+fn colored_folder_file(painter: &egui::Painter, rect: Rect) {
+    colored_folder(painter, rect);
+    let sheet = egui::Rect::from_min_max(at(rect, 0.36, 0.44), at(rect, 0.64, 0.70));
+    painter.rect_filled(sheet, 1.0, Color32::WHITE);
+    boxed(
+        painter,
+        rect,
+        0.36,
+        0.44,
+        0.64,
+        0.70,
+        Color32::from_rgb(0x3B, 0x82, 0xF6),
+    );
+    line(
+        painter,
+        rect,
+        (0.42, 0.52),
+        (0.58, 0.52),
+        Color32::from_rgb(0x3B, 0x82, 0xF6),
+    );
+    line(
+        painter,
+        rect,
+        (0.42, 0.61),
+        (0.58, 0.61),
+        Color32::from_rgb(0x3B, 0x82, 0xF6),
+    );
+}
+
+fn colored_star(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let mut points = Vec::with_capacity(11);
+    for i in 0..10 {
+        let radius = if i % 2 == 0 { 0.42 } else { 0.18 };
+        let angle = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
+        points.push((0.5 + radius * angle.cos(), 0.52 + radius * angle.sin()));
+    }
+    filled(painter, rect, &points, color);
+    points.push(points[0]);
+    polyline(painter, rect, &points, Color32::from_rgb(0xC9, 0x8E, 0x0B));
+}
+
 /// Paints `icon` inside `rect`.
 pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
     match icon {
@@ -809,6 +929,7 @@ mod tests {
             let rect = Rect::from_min_size(Pos2::new(8.0, 8.0), vec2(40.0, 40.0));
             for icon in icons {
                 paint(ui.painter(), rect, icon, Color32::WHITE);
+                paint_colorful(ui.painter(), rect, icon);
             }
             paint_triangle(ui.painter(), rect, true, Color32::WHITE);
             paint_triangle(ui.painter(), rect, false, Color32::WHITE);

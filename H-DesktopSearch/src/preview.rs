@@ -49,6 +49,11 @@ pub enum Content {
         truncated: bool,
         note: &'static str,
     },
+    /// A PDF's first page, rendered rather than extracted as text.
+    PdfPage {
+        pages: usize,
+        image: ImagePreview,
+    },
     /// An audio file's tags and cover art.
     Audio {
         title: Option<String>,
@@ -397,6 +402,24 @@ impl Preview {
                     texture: None,
                 }),
                 Err(e) => Content::Message(format!("Cannot show image: {e}")),
+            };
+        }
+        // A PDF is shown as a page, the way its reader would show it. The text layer is only the
+        // fallback when the page cannot be rendered.
+        if ext == "pdf"
+            && meta.len() <= crate::documents::MAX_DOCUMENT_BYTES
+            && let Some((width, height, rgba, pages)) = extract_pdf_page(&self.path)
+        {
+            self.not_editable = Some("not a text file".into());
+            return Content::PdfPage {
+                pages,
+                image: ImagePreview {
+                    pixels: Some(egui::ColorImage::from_rgba_unmultiplied(
+                        [width, height],
+                        &rgba,
+                    )),
+                    texture: None,
+                },
             };
         }
         // Audio tags carry the title, artist and cover art, which is a richer preview than any
@@ -1035,15 +1058,7 @@ fn document_kind(ext: &str) -> Option<(&'static str, &'static str)> {
 
 /// Reads a bounded document and extracts its text, or `None` when it cannot be read or parsed.
 fn extract_document(path: &Path, ext: &str) -> Option<(String, bool)> {
-    let file = fs::File::open(path).ok()?;
-    let mut bytes = Vec::new();
-    (&file)
-        .take(crate::documents::MAX_DOCUMENT_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() as u64 > crate::documents::MAX_DOCUMENT_BYTES {
-        return None;
-    }
+    let bytes = read_document(path)?;
     match ext {
         "pdf" => crate::documents::pdf_text(&bytes),
         "docx" => crate::documents::docx_text(&bytes),
@@ -1052,6 +1067,22 @@ fn extract_document(path: &Path, ext: &str) -> Option<(String, bool)> {
         "pptx" => crate::documents::pptx_text(&bytes),
         _ => None,
     }
+}
+
+/// Reads a document up to the preview size limit.
+fn read_document(path: &Path) -> Option<Vec<u8>> {
+    let file = fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    (&file)
+        .take(crate::documents::MAX_DOCUMENT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= crate::documents::MAX_DOCUMENT_BYTES).then_some(bytes)
+}
+
+/// Reads a PDF and renders its first page, or `None` when it is too large or cannot be rendered.
+fn extract_pdf_page(path: &Path) -> Option<(usize, usize, Vec<u8>, usize)> {
+    crate::documents::pdf_page(&read_document(path)?)
 }
 
 /// What a binary file with `ext` is, named the way its users name it.
@@ -1151,6 +1182,57 @@ mod tests {
             document_kind("doc").is_none(),
             "legacy .doc has no built-in parser"
         );
+    }
+
+    /// A PDF selected in the result list previews its first page as a rendered page, not text.
+    #[test]
+    fn pdf_files_preview_their_first_page() {
+        let pdf = one_page_pdf("Preview page");
+        let path = temp("preview-page.pdf", &pdf);
+        match Preview::load(&path, false).content {
+            Content::PdfPage { pages, image } => {
+                assert_eq!(pages, 1);
+                let pixels = image.pixels.expect("rendered pixels");
+                assert!(pixels.size[0] > 100 && pixels.size[1] > 100);
+            }
+            _ => panic!("expected a rendered PDF page"),
+        }
+    }
+
+    /// Builds a small valid PDF with one page and one text run.
+    fn one_page_pdf(text: &str) -> Vec<u8> {
+        let stream = format!("BT /F1 24 Tf 72 720 Td ({text}) Tj ET");
+        let objects: Vec<String> = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
+             /Resources << /Font << /F1 5 0 R >> >> >>"
+                .into(),
+            format!(
+                "<< /Length {} >>\nstream\n{stream}\nendstream",
+                stream.len()
+            ),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        ];
+        let mut pdf = String::from("%PDF-1.4\n");
+        let mut offsets = Vec::new();
+        for (index, object) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.push_str(&format!("{} 0 obj\n{}\nendobj\n", index + 1, object));
+        }
+        let xref_at = pdf.len();
+        pdf.push_str(&format!(
+            "xref\n0 {}\n0000000000 65535 f \n",
+            objects.len() + 1
+        ));
+        for offset in offsets {
+            pdf.push_str(&format!("{offset:010} 00000 n \n"));
+        }
+        pdf.push_str(&format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n",
+            objects.len() + 1
+        ));
+        pdf.into_bytes()
     }
 
     /// A `.docx` selected in the result list previews its text instead of its bytes.

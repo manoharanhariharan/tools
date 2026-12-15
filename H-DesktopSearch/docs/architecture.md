@@ -8,7 +8,7 @@
 | `src/icons.rs` | Vector icons painted with `egui` primitives (ribbon, result rows, sort markers), plus the file-extension mapping |
 | `src/shell_icons.rs` | Explorer's own file and folder icons (`SHGetFileInfoW` with `SHGFI_USEFILEATTRIBUTES`), rasterised to RGBA and cached as one texture per extension; the vector mapping in `icons.rs` is the fallback |
 | `src/thumbnails.rs` | Explorer thumbnails for documents and media via COM `IShellItemImageFactory::GetImage`, converted from `HBITMAP` to straight RGBA |
-| `src/documents.rs` | Text extraction for PDFs (`pdf-extract`), Word/ODF (`zip` + `quick-xml`), spreadsheets (`.xlsx`) and presentations (`.pptx`), bounded and capped |
+| `src/documents.rs` | PDF page rendering (`pdf-render`) and text extraction for PDFs (`pdf-extract`), Word/ODF (`zip` + `quick-xml`), spreadsheets (`.xlsx`) and presentations (`.pptx`), bounded and capped |
 | `src/media.rs` | Audio tags, stream properties and embedded cover art (`lofty`) for the audio preview |
 | `src/dialogs.rs` | File-type picker, path/name prompts, delete and bulk-rename dialogs, content-search limits, saved-search encoding |
 | `src/content.rs` | Bounded, cancellable content search on a worker pool (UTF-8/UTF-16, binary and placeholder skipping, snippets with match offsets) |
@@ -233,17 +233,27 @@ The preview pane picks a preview by file kind on the preview worker thread:
 
 - Plain text is read in bounded chunks and editable inline; images in the built-in formats decode
   directly and are scaled to fit.
+- PDFs are rendered as a page image by the pure-Rust `pdf-render` rasterizer (first page, capped
+  at 900 px wide / 1400 px tall) and shown with the page count. If rendering fails, the text layer
+  is tried next.
 - Audio tags are read by `media.rs` (`lofty`): title, artist, album, duration, sample rate,
   channels, bitrate and embedded cover art become an audio card.
-- PDF, Word/ODT, `.xlsx` and `.pptx` files first try the shell thumbnail (`thumbnails.rs`,
+- Word/ODT, `.xlsx` and `.pptx` files first try the shell thumbnail (`thumbnails.rs`,
   `IShellItemImageFactory::GetImage` with `SIIGBF_THUMBNAILONLY`, COM apartment joined per call and
   released on every exit). If the platform has no handler (or Linux/macOS), `documents.rs` extracts
-  the text layer instead: `pdf-extract` for PDFs, `zip` + `quick-xml` walking `word/document.xml`
-  or `content.xml`, shared strings and sheet rows for `.xlsx`, and slide paragraphs for `.pptx`.
-  Extracted text is capped at 64 MB of input and 250,000 characters.
+  the text layer instead: `zip` + `quick-xml` walking `word/document.xml` or `content.xml`, shared
+  strings and sheet rows for `.xlsx`, and slide paragraphs for `.pptx`. Extracted text is capped at
+  64 MB of input and 250,000 characters.
 - Videos, and any other shell-known format (SVG, TIFF, HEIC, …), use the shell thumbnail.
 - Files with no handler and no readable text become a typed card naming the kind ("PDF document",
   "Archive", …) with the first bytes behind a collapsed hex dump.
+
+The header row draws every column with one full-cell click-and-drag target: a click sorts by that
+column (all seven columns have a `SortKey`; Extension, Attributes and Type are ordered after
+filtering), and dragging a header onto another reorders `column_order`, which is saved separately
+from the visibility bit set. **View → Visible columns → Reset columns** restores the default set
+and order. Ribbon icons use `icons::paint_colorful`, a per-command palette with filled folders,
+stars and page icons, while disabled commands stay muted grey.
 
 Setting the `HDS_SCREENSHOT` environment variable to a path makes the app write its rendered frame
 to that PNG every 20 frames. It reads the egui framebuffer, so it works on a locked desktop where
