@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1.0"
 crossbeam-channel = "0.5"
+docxide-pdf = { version = "0.23", default-features = false }
 eframe = { version = "0.37", default-features = false, features = ["accesskit", "default_fonts", "glow", "persistence"] }
 # egui 0.37 ships its emoji/icon fonts (🗀 🗋 ⚡ ⏶ ✔ …) only with this feature; without it they render as boxes.
 egui = { version = "0.37", default-features = false, features = ["monochrome_emoji_fonts"] }
@@ -23,6 +24,7 @@ globset = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "ico", "gif", "webp"] }
 lofty = "0.24"
 memchr = "2.8"
+md-5 = "0.10"
 pdf-extract = "0.12"
 pdf-interpret = "=0.7.1"
 pdf-render = "2.0.2"
@@ -38,6 +40,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Diagnostics_Debug",

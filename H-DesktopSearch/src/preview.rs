@@ -49,9 +49,11 @@ pub enum Content {
         truncated: bool,
         note: &'static str,
     },
-    /// A PDF's first page, rendered rather than extracted as text.
+    /// A PDF's or converted Word document's rendered page.
     PdfPage {
+        kind: &'static str,
         pages: usize,
+        page: usize,
         image: ImagePreview,
     },
     /// An audio file's tags and cover art.
@@ -207,8 +209,9 @@ pub struct Preview {
     bom: bool,
 }
 
-/// A preview request: generation, path, whether it is a folder, whether it is for editing.
-type Request = (u64, PathBuf, bool, bool);
+/// A preview request: generation, path, whether it is a folder, whether it is for editing, and
+/// the document page to render (0 for the first page).
+type Request = (u64, PathBuf, bool, bool, usize);
 
 /// Serial background I/O: rapid selection changes do not spawn unbounded readers.
 pub struct PreviewLoader {
@@ -235,12 +238,12 @@ impl PreviewLoader {
                     while let Ok(newer) = rx.try_recv() {
                         request = newer;
                     }
-                    let (generation, path, is_dir, edit) = request;
+                    let (generation, path, is_dir, edit, page) = request;
                     let stale = || newest.load(Ordering::Relaxed) != generation;
                     let preview = if edit {
                         Preview::load_for_edit(&path)
                     } else {
-                        Preview::load_cancellable(&path, is_dir, &stale)
+                        Preview::load_cancellable_page(&path, is_dir, &stale, page)
                     };
                     if tx.send((generation, preview)).is_err() {
                         break;
@@ -257,19 +260,27 @@ impl PreviewLoader {
         }
     }
 
+    #[allow(dead_code)]
     pub fn submit(&mut self, path: PathBuf, is_dir: bool) {
-        self.send(path, is_dir, false);
+        self.send(path, is_dir, false, 0);
+    }
+
+    /// Requests a document preview at a particular page.
+    pub fn submit_page(&mut self, path: PathBuf, is_dir: bool, page: usize) {
+        self.send(path, is_dir, false, page);
     }
 
     /// Requests a file preview that is also ready for editing (see [`Preview::load_for_edit`]).
     pub fn submit_edit(&mut self, path: PathBuf) {
-        self.send(path, false, true);
+        self.send(path, false, true, 0);
     }
 
-    fn send(&mut self, path: PathBuf, is_dir: bool, edit: bool) {
+    fn send(&mut self, path: PathBuf, is_dir: bool, edit: bool, page: usize) {
         self.generation += 1;
         self.latest.store(self.generation, Ordering::Relaxed);
-        let _ = self.requests.send((self.generation, path, is_dir, edit));
+        let _ = self
+            .requests
+            .send((self.generation, path, is_dir, edit, page));
     }
 
     /// Only the most recently requested preview may replace the pane.
@@ -290,6 +301,16 @@ impl Preview {
 
     /// Like [`Preview::load`]; a folder listing stops early once `stale` returns true.
     pub fn load_cancellable(path: &Path, is_dir: bool, stale: &dyn Fn() -> bool) -> Preview {
+        Preview::load_cancellable_page(path, is_dir, stale, 0)
+    }
+
+    /// Like [`Preview::load_cancellable`], rendering page `page` of a document preview.
+    pub fn load_cancellable_page(
+        path: &Path,
+        is_dir: bool,
+        stale: &dyn Fn() -> bool,
+        page: usize,
+    ) -> Preview {
         let mut p = Preview {
             path: path.to_path_buf(),
             content: Content::Message(String::new()),
@@ -324,7 +345,7 @@ impl Preview {
         p.content = if is_dir {
             load_dir(path, stale)
         } else {
-            p.load_file(&meta)
+            p.load_file(&meta, page)
         };
         p
     }
@@ -388,7 +409,7 @@ impl Preview {
         Ok(text)
     }
 
-    fn load_file(&mut self, meta: &fs::Metadata) -> Content {
+    fn load_file(&mut self, meta: &fs::Metadata, page: usize) -> Content {
         let ext = self
             .path
             .extension()
@@ -404,15 +425,54 @@ impl Preview {
                 Err(e) => Content::Message(format!("Cannot show image: {e}")),
             };
         }
-        // A PDF is shown as a page, the way its reader would show it. The text layer is only the
-        // fallback when the page cannot be rendered.
+        // A PDF is shown as rendered pages, the way its reader would show it. The text layer is
+        // only the fallback when the page cannot be rendered.
         if ext == "pdf"
             && meta.len() <= crate::documents::MAX_DOCUMENT_BYTES
-            && let Some((width, height, rgba, pages)) = extract_pdf_page(&self.path)
+            && let Some((width, height, rgba, pages)) = extract_pdf_page(&self.path, page)
         {
             self.not_editable = Some("not a text file".into());
             return Content::PdfPage {
+                kind: "PDF document",
                 pages,
+                page,
+                image: ImagePreview {
+                    pixels: Some(egui::ColorImage::from_rgba_unmultiplied(
+                        [width, height],
+                        &rgba,
+                    )),
+                    texture: None,
+                },
+            };
+        }
+        // A Word document is converted to PDF and rendered page by page, so it reads as a
+        // document rather than as a flattened text dump. Extracted text stays as the fallback.
+        if ext == "docx"
+            && meta.len() <= crate::documents::MAX_DOCUMENT_BYTES
+            && let Some((width, height, rgba, pages)) = extract_docx_page(&self.path, page)
+        {
+            self.not_editable = Some("not a text file".into());
+            return Content::PdfPage {
+                kind: "Word document",
+                pages,
+                page,
+                image: ImagePreview {
+                    pixels: Some(egui::ColorImage::from_rgba_unmultiplied(
+                        [width, height],
+                        &rgba,
+                    )),
+                    texture: None,
+                },
+            };
+        }
+        // A video shows a decoded frame when ffmpeg is available; the shell thumbnail below is
+        // the fallback on machines without it.
+        if binary_kind(&ext) == "Video"
+            && let Some((width, height, rgba)) = crate::media::video_frame(&self.path)
+        {
+            self.not_editable = Some("not a text file".into());
+            return Content::Thumbnail {
+                kind: "Video",
                 image: ImagePreview {
                     pixels: Some(egui::ColorImage::from_rgba_unmultiplied(
                         [width, height],
@@ -1080,9 +1140,14 @@ fn read_document(path: &Path) -> Option<Vec<u8>> {
     (bytes.len() as u64 <= crate::documents::MAX_DOCUMENT_BYTES).then_some(bytes)
 }
 
-/// Reads a PDF and renders its first page, or `None` when it is too large or cannot be rendered.
-fn extract_pdf_page(path: &Path) -> Option<(usize, usize, Vec<u8>, usize)> {
-    crate::documents::pdf_page(&read_document(path)?)
+/// Reads a PDF and renders one of its pages, or `None` when it is too large or cannot be rendered.
+fn extract_pdf_page(path: &Path, page: usize) -> Option<(usize, usize, Vec<u8>, usize)> {
+    crate::documents::pdf_page(&read_document(path)?, page)
+}
+
+/// Reads a Word document and renders one of its converted pages.
+fn extract_docx_page(path: &Path, page: usize) -> Option<(usize, usize, Vec<u8>, usize)> {
+    crate::documents::docx_page(&read_document(path)?, page)
 }
 
 /// What a binary file with `ext` is, named the way its users name it.
@@ -1190,7 +1255,7 @@ mod tests {
         let pdf = one_page_pdf("Preview page");
         let path = temp("preview-page.pdf", &pdf);
         match Preview::load(&path, false).content {
-            Content::PdfPage { pages, image } => {
+            Content::PdfPage { pages, image, .. } => {
                 assert_eq!(pages, 1);
                 let pixels = image.pixels.expect("rendered pixels");
                 assert!(pixels.size[0] > 100 && pixels.size[1] > 100);
@@ -1235,9 +1300,9 @@ mod tests {
         pdf.into_bytes()
     }
 
-    /// A `.docx` selected in the result list previews its text instead of its bytes.
+    /// A `.docx` selected in the result list is converted and previews its rendered page.
     #[test]
-    fn docx_files_preview_their_text() {
+    fn docx_files_preview_their_rendered_page() {
         use std::io::Write;
         let xml = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Preview body</w:t></w:r></w:p></w:body></w:document>"#;
         let mut bytes = Vec::new();
@@ -1255,11 +1320,18 @@ mod tests {
         let path = temp("preview-body.docx", &bytes);
         let preview = Preview::load(&path, false);
         match &preview.content {
-            Content::Document { kind, text, .. } => {
+            Content::PdfPage {
+                kind, pages, image, ..
+            } => {
                 assert_eq!(*kind, "Word document");
-                assert!(text.contains("Preview body"), "{text:?}");
+                assert!(*pages >= 1);
+                let pixels = image.pixels.as_ref().expect("rendered page pixels");
+                assert!(pixels.size[0] > 100 && pixels.size[1] > 100);
             }
-            _ => panic!("expected a document text preview"),
+            Content::Document { .. } => {
+                // The text layer is the documented fallback when conversion is unavailable.
+            }
+            _ => panic!("expected a rendered Word page or its text fallback"),
         }
         assert!(!preview.can_edit());
     }

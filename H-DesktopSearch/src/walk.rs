@@ -113,6 +113,8 @@ struct Raw {
     attrs: u32,
     size: u64,
     mtime: i64,
+    ctime: i64,
+    atime: i64,
 }
 
 /// Indexes everything under `root` (normally `X:\`). Ids are handed out by an atomic counter so
@@ -191,8 +193,9 @@ pub fn walk_volume(
 
         for batch in out_rx.iter() {
             for raw in batch {
-                builder.set(
-                    raw.idx, &raw.name, raw.parent, raw.attrs, raw.size, raw.mtime,
+                builder.set_times(
+                    raw.idx, &raw.name, raw.parent, raw.attrs, raw.size, raw.mtime, raw.ctime,
+                    raw.atime,
                 );
             }
             progress.store(builder.len(), Ordering::Relaxed);
@@ -248,7 +251,7 @@ fn read_one_dir(
             shared.skipped.fetch_add(1, Ordering::Relaxed);
             continue;
         };
-        let (attrs, size, mtime) = attributes(&meta);
+        let (attrs, size, mtime, ctime, atime) = attributes(&meta);
         let Some(idx) = next_entry_id(&shared.next_id) else {
             shared.out_of_ids.store(true, Ordering::Relaxed);
             break;
@@ -283,6 +286,8 @@ fn read_one_dir(
             attrs,
             size,
             mtime,
+            ctime,
+            atime,
         });
         if batch.len() == BATCH {
             let _ = out_tx.send(std::mem::take(&mut batch));
@@ -311,7 +316,7 @@ fn next_entry_id(next: &AtomicU32) -> Option<u32> {
 }
 
 #[cfg(windows)]
-fn attributes(meta: &std::fs::Metadata) -> (u32, u64, i64) {
+fn attributes(meta: &std::fs::Metadata) -> (u32, u64, i64, i64, i64) {
     use std::os::windows::fs::MetadataExt;
     let attrs = meta.file_attributes();
     let size = if attrs & ATTR_DIRECTORY != 0 {
@@ -319,18 +324,33 @@ fn attributes(meta: &std::fs::Metadata) -> (u32, u64, i64) {
     } else {
         meta.file_size()
     };
-    (attrs, size, meta.last_write_time() as i64)
+    (
+        attrs,
+        size,
+        meta.last_write_time() as i64,
+        meta.creation_time() as i64,
+        meta.last_access_time() as i64,
+    )
 }
 
 #[cfg(not(windows))]
-fn attributes(meta: &std::fs::Metadata) -> (u32, u64, i64) {
+fn attributes(meta: &std::fs::Metadata) -> (u32, u64, i64, i64, i64) {
     let attrs = if meta.is_dir() { ATTR_DIRECTORY } else { 0 };
-    let mtime = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| (d.as_nanos() / 100) as i64 + 116_444_736_000_000_000);
-    (attrs, if meta.is_dir() { 0 } else { meta.len() }, mtime)
+    let filetime = |t: std::io::Result<SystemTime>| {
+        t.ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| (d.as_nanos() / 100) as i64 + 116_444_736_000_000_000)
+    };
+    let mtime = filetime(meta.modified());
+    let ctime = filetime(meta.created());
+    let atime = filetime(meta.accessed());
+    (
+        attrs,
+        if meta.is_dir() { 0 } else { meta.len() },
+        mtime,
+        ctime,
+        atime,
+    )
 }
 
 /// Whether an entry is a symbolic link to a folder outside Windows, where its own metadata (not

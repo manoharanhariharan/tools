@@ -7,6 +7,7 @@ mod content;
 mod dialogs;
 mod documents;
 mod export;
+mod extras;
 mod hotkey;
 mod icons;
 mod index;

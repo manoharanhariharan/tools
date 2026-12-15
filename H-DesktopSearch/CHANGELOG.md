@@ -8,7 +8,25 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- Real previews for known document and media types in the right pane: PDFs render their first page
+- Multi-page PDF preview: **Previous/Next** page controls render any page through the pure-Rust
+  rasterizer instead of showing only the first page. Word `.docx` documents are converted with
+  `docxide-pdf` and also render page by page (text extraction stays as fallback).
+- Audio previews render a waveform (or embedded cover art) and videos show a decoded first frame
+  via ffmpeg when installed, with shell thumbnails as fallback.
+- New result columns: **Owner**, **Last Accessed**, **Creation Date**, **Tags**, **MD5 Checksum**
+  and **Permissions**, alongside the grouped **Visible columns** menu (Common, Date and Time,
+  Others). Owner, permissions and checksum load lazily on a background worker; checksums are
+  bounded at 256 MB per file.
+- Redesigned Settings dialog with an Options sidebar and pages: **Files** (folder table with
+  default drives/user folders, system skip rules, Add/Remove/Modify/Reset), **Browsers** (Chrome,
+  Edge and Firefox favorites/history options), **Indexing & Performance** (schedule, daily time,
+  index location, clear/reindex, cloud content size), **Advanced** (file types table, starts with
+  Windows, keyboard shortcut, search history, search as you type, English language, categories to
+  display), **Appearance** and **Search & hotkey**.
+- Category tab strip under the search boxes with colored icons and result counts, a collapsible
+  left **Refine** pane (Date, Creation Date, Keywords, Filename, add/remove refinements) and a
+  **View** display-type picker: **Standard**, **Detailed** and **Thumbnail** (virtualised card grid).
+- Real previews for known document and media types in the right pane: PDFs render their pages
   as a document image (`pdf-render`, pure Rust) with the page count underneath; Word
   (`.docx`/`.odt`), spreadsheets (`.xlsx`) and presentations (`.pptx`) preview their extracted
   text; videos and other shell-known formats show Explorer's thumbnail; audio files show their

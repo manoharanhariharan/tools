@@ -55,6 +55,8 @@ struct Rec {
     attrs: u32,
     size: u64,
     mtime: i64,
+    ctime: i64,
+    atime: i64,
 }
 
 /// The record a file reference points to, if that record still holds the same file: its
@@ -452,7 +454,9 @@ fn parse_fixed_record(
         match ty {
             ATTR_STANDARD_INFORMATION => {
                 if let Some(v) = resident_value(attr).filter(|v| v.len() >= 0x24) {
+                    rec.ctime = u64_at(v, 0x00) as i64;
                     rec.mtime = u64_at(v, 0x08) as i64;
+                    rec.atime = u64_at(v, 0x18) as i64;
                     rec.attrs = u32_at(v, 0x20);
                 }
             }
@@ -840,12 +844,14 @@ fn build(
         let r = &recs[i];
         let size = if r.is_dir { 0 } else { r.size };
         // Valid records have a valid parent.
-        builder.push(
+        builder.push_times(
             name_at(r.name_off, r.name_len),
             ids[(r.parent & REF_MASK) as usize],
             attrs_of(r),
             size,
             r.mtime,
+            r.ctime,
+            r.atime,
         );
     }
     // Further hard links of indexed files, under folders that are indexed too. Pushed after
@@ -858,12 +864,14 @@ fn build(
         let Some(&parent_id) = ids.get(parent).filter(|&&id| id != NONE) else {
             continue;
         };
-        builder.push(
+        builder.push_times(
             name_at(l.name_off, l.name_len),
             parent_id,
             attrs_of(r),
             r.size,
             r.mtime,
+            r.ctime,
+            r.atime,
         );
     }
     builder.check_capacity()?;

@@ -8,8 +8,9 @@
 | `src/icons.rs` | Vector icons painted with `egui` primitives (ribbon, result rows, sort markers), plus the file-extension mapping |
 | `src/shell_icons.rs` | Explorer's own file and folder icons (`SHGetFileInfoW` with `SHGFI_USEFILEATTRIBUTES`), rasterised to RGBA and cached as one texture per extension; the vector mapping in `icons.rs` is the fallback |
 | `src/thumbnails.rs` | Explorer thumbnails for documents and media via COM `IShellItemImageFactory::GetImage`, converted from `HBITMAP` to straight RGBA |
-| `src/documents.rs` | PDF page rendering (`pdf-render`) and text extraction for PDFs (`pdf-extract`), Word/ODF (`zip` + `quick-xml`), spreadsheets (`.xlsx`) and presentations (`.pptx`), bounded and capped |
-| `src/media.rs` | Audio tags, stream properties and embedded cover art (`lofty`) for the audio preview |
+| `src/documents.rs` | PDF page rendering (`pdf-render`), Word `.docx` conversion to PDF (`docxide-pdf`) and text extraction for PDFs (`pdf-extract`), Word/ODF (`zip` + `quick-xml`), spreadsheets (`.xlsx`) and presentations (`.pptx`), bounded and capped |
+| `src/media.rs` | Audio tags, stream properties and embedded cover art (`lofty`), audio waveform and video first-frame extraction via ffmpeg when installed |
+| `src/extras.rs` | Lazy result-column values: Windows owner lookup, permissions, tags and MD5 checksums on a bounded background worker |
 | `src/dialogs.rs` | File-type picker, path/name prompts, delete and bulk-rename dialogs, content-search limits, saved-search encoding |
 | `src/content.rs` | Bounded, cancellable content search on a worker pool (UTF-8/UTF-16, binary and placeholder skipping, snippets with match offsets) |
 | `src/export.rs` | CSV and printable HTML of the result list |
@@ -233,11 +234,16 @@ The preview pane picks a preview by file kind on the preview worker thread:
 
 - Plain text is read in bounded chunks and editable inline; images in the built-in formats decode
   directly and are scaled to fit.
-- PDFs are rendered as a page image by the pure-Rust `pdf-render` rasterizer (first page, capped
-  at 900 px wide / 1400 px tall) and shown with the page count. If rendering fails, the text layer
-  is tried next.
+- PDFs are rendered as page images by the pure-Rust `pdf-render` rasterizer. The preview keeps the
+  current page index and requests another page through `PreviewLoader::submit_page`; each page is
+  capped at 900 px wide / 1400 px tall. If rendering fails, the text layer is tried next.
+- Word `.docx` files are converted to PDF bytes with `docxide-pdf` and then rendered by the same
+  page renderer (text extraction remains the fallback).
+- Videos are decoded to a first-frame image through ffmpeg when it is on `PATH`, with the shell
+  thumbnail as fallback.
 - Audio tags are read by `media.rs` (`lofty`): title, artist, album, duration, sample rate,
-  channels, bitrate and embedded cover art become an audio card.
+  channels, bitrate and embedded cover art become an audio card; without cover art an ffmpeg
+  waveform is rendered instead.
 - Word/ODT, `.xlsx` and `.pptx` files first try the shell thumbnail (`thumbnails.rs`,
   `IShellItemImageFactory::GetImage` with `SIIGBF_THUMBNAILONLY`, COM apartment joined per call and
   released on every exit). If the platform has no handler (or Linux/macOS), `documents.rs` extracts
@@ -249,11 +255,24 @@ The preview pane picks a preview by file kind on the preview worker thread:
   "Archive", …) with the first bytes behind a collapsed hex dump.
 
 The header row draws every column with one full-cell click-and-drag target: a click sorts by that
-column (all seven columns have a `SortKey`; Extension, Attributes and Type are ordered after
-filtering), and dragging a header onto another reorders `column_order`, which is saved separately
-from the visibility bit set. **View → Visible columns → Reset columns** restores the default set
-and order. Ribbon icons use `icons::paint_colorful`, a per-command palette with filled folders,
-stars and page icons, while disabled commands stay muted grey.
+column (all columns have a `SortKey`; extension, attributes, kind, accessed and created are ordered
+after filtering), and dragging a header onto another reorders `column_order`, which is saved
+separately from the visibility bit set. **View → Visible columns → Reset columns** restores the
+default set and order. The entries also store creation and access FILETIMEs (cache format v3) for
+the new date columns; Owner/Tags/MD5/Permissions are fetched lazily by `src/extras.rs` for visible
+rows. Beyond the table, `ViewMode` selects Standard, Detailed (taller rows) or Thumbnail (a
+virtualised card grid with shell icons), the category tab strip filters the query, and the left
+Refine pane appends refinement terms to `effective_query`. Ribbon icons use
+`icons::paint_colorful`, a per-command palette with filled folders, stars and page icons, while
+disabled commands stay muted grey.
+
+Settings is a large Options window with a sidebar of pages (`SettingsPage`): Files edits folder
+rules (`FolderRule` lists; defaults include fixed drives, standard user folders and skipped system
+folders), Browsers stores per-browser favorite/history flags, Indexing & Performance edits the
+refresh schedule, daily time, cloud content limit and cache actions, Advanced exposes the file-type
+table and the working options (start with Windows via HKCU Run, keyboard shortcut, recent search
+history, search-as-you-type, language, categories to display), while Appearance and Search keep
+the theme, editor, hotkey and content-search limits.
 
 Setting the `HDS_SCREENSHOT` environment variable to a path makes the app write its rendered frame
 to that PNG every 20 frames. It reads the egui framebuffer, so it works on a locked desktop where

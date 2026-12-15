@@ -795,7 +795,15 @@ pub fn search(
     let mut hits = merge(index, runs, sort.key);
     if matches!(
         sort.key,
-        SortKey::Extension | SortKey::Attributes | SortKey::Kind
+        SortKey::Extension
+            | SortKey::Attributes
+            | SortKey::Kind
+            | SortKey::Owner
+            | SortKey::Accessed
+            | SortKey::Created
+            | SortKey::Tags
+            | SortKey::Checksum
+            | SortKey::Permissions
     ) {
         sort_hits(index, &mut hits, sort.key);
     }
@@ -817,6 +825,8 @@ fn sort_hits(index: &Index, hits: &mut [Hit], key: SortKey) {
                 extension_of(va, a.idx).cmp(extension_of(vb, b.idx))
             }
             SortKey::Attributes => va.entry(a.idx).attrs.cmp(&vb.entry(b.idx).attrs),
+            SortKey::Accessed => va.entry(a.idx).atime.cmp(&vb.entry(b.idx).atime),
+            SortKey::Created => va.entry(a.idx).ctime.cmp(&vb.entry(b.idx).ctime),
             _ => Ordering::Equal,
         };
         ord.then_with(|| va.lower_name(a.idx).cmp(vb.lower_name(b.idx)))
@@ -854,9 +864,16 @@ fn merge(index: &Index, mut runs: Vec<Vec<Hit>>, key: SortKey) -> Vec<Hit> {
             SortKey::Name => va.lower_name(a.idx).cmp(vb.lower_name(b.idx)),
             SortKey::Size => va.entry(a.idx).size.cmp(&vb.entry(b.idx).size),
             SortKey::Modified => va.entry(a.idx).mtime.cmp(&vb.entry(b.idx).mtime),
-            SortKey::Path | SortKey::Extension | SortKey::Attributes | SortKey::Kind => {
-                Ordering::Equal
-            }
+            SortKey::Path
+            | SortKey::Extension
+            | SortKey::Attributes
+            | SortKey::Kind
+            | SortKey::Owner
+            | SortKey::Accessed
+            | SortKey::Created
+            | SortKey::Tags
+            | SortKey::Checksum
+            | SortKey::Permissions => Ordering::Equal,
         };
         ord.then(a.vol.cmp(&b.vol))
     };
@@ -1491,6 +1508,18 @@ mod tests {
                         }
                         SortKey::Attributes => {
                             (va.entry(a.idx).attrs, a.vol) <= (vb.entry(b.idx).attrs, b.vol)
+                        }
+                        SortKey::Accessed => {
+                            (va.entry(a.idx).atime, a.vol) <= (vb.entry(b.idx).atime, b.vol)
+                        }
+                        SortKey::Created => {
+                            (va.entry(a.idx).ctime, a.vol) <= (vb.entry(b.idx).ctime, b.vol)
+                        }
+                        SortKey::Owner
+                        | SortKey::Tags
+                        | SortKey::Checksum
+                        | SortKey::Permissions => {
+                            (va.lower_name(a.idx), a.vol) <= (vb.lower_name(b.idx), b.vol)
                         }
                     }
                 };

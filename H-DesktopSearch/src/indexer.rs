@@ -15,6 +15,7 @@ use std::time::{Duration, SystemTime};
 pub struct Drive {
     pub letter: char,
     pub filesystem: String,
+    #[allow(dead_code)]
     pub label: String,
     /// `Some(path)` marks an extra folder indexed with the folder scan (not a real drive); real
     /// drives have `None`.

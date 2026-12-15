@@ -45,6 +45,10 @@ pub struct Entry {
     pub size: u64,
     /// Last write time as a Windows FILETIME (100 ns ticks since 1601), 0 when unknown.
     pub mtime: i64,
+    /// Creation time as a Windows FILETIME, 0 when unknown.
+    pub ctime: i64,
+    /// Last access time as a Windows FILETIME, 0 when unknown.
+    pub atime: i64,
 }
 
 impl Entry {
@@ -197,7 +201,15 @@ impl VolumeIndex {
             SortKey::Size => &self.by_size,
             SortKey::Modified => &self.by_date,
             // The remaining columns are ordered after filtering, by search.rs.
-            SortKey::Extension | SortKey::Attributes | SortKey::Kind => &self.by_name,
+            SortKey::Extension
+            | SortKey::Attributes
+            | SortKey::Kind
+            | SortKey::Owner
+            | SortKey::Accessed
+            | SortKey::Created
+            | SortKey::Tags
+            | SortKey::Checksum
+            | SortKey::Permissions => &self.by_name,
         }
     }
 }
@@ -211,6 +223,12 @@ pub enum SortKey {
     Extension,
     Attributes,
     Kind,
+    Owner,
+    Accessed,
+    Created,
+    Tags,
+    Checksum,
+    Permissions,
 }
 
 /// A consistent snapshot of every indexed volume, sorted by drive letter.
@@ -322,7 +340,16 @@ impl VolumeBuilder {
         Ok(())
     }
 
-    fn make_entry(&mut self, name: &str, parent: u32, attrs: u32, size: u64, mtime: i64) -> Entry {
+    fn make_entry(
+        &mut self,
+        name: &str,
+        parent: u32,
+        attrs: u32,
+        size: u64,
+        mtime: i64,
+        ctime: i64,
+        atime: i64,
+    ) -> Entry {
         let name = truncate_name(name);
         // ASCII names (nearly all) are lowercased in place; others may change length.
         let lowered = (!name.is_ascii()).then(|| name.to_lowercase());
@@ -337,6 +364,8 @@ impl VolumeBuilder {
                 attrs,
                 size,
                 mtime,
+                ctime,
+                atime,
                 ..Entry::default()
             };
         }
@@ -364,11 +393,27 @@ impl VolumeBuilder {
             attrs,
             size,
             mtime,
+            ctime,
+            atime,
         }
     }
 
     pub fn push(&mut self, name: &str, parent: u32, attrs: u32, size: u64, mtime: i64) -> u32 {
-        let e = self.make_entry(name, parent, attrs, size, mtime);
+        self.push_times(name, parent, attrs, size, mtime, mtime, mtime)
+    }
+
+    /// Adds an entry with separate creation and access times.
+    pub fn push_times(
+        &mut self,
+        name: &str,
+        parent: u32,
+        attrs: u32,
+        size: u64,
+        mtime: i64,
+        ctime: i64,
+        atime: i64,
+    ) -> u32 {
+        let e = self.make_entry(name, parent, attrs, size, mtime, ctime, atime);
         self.entries.push(e);
         (self.entries.len() - 1) as u32
     }
@@ -376,9 +421,26 @@ impl VolumeBuilder {
     /// Stores an entry at a pre-assigned id, growing the table as needed. A name that is not one
     /// path component (see [`valid_name`]) is stored as `?`, as the NTFS reader does, so the
     /// saved cache stays loadable.
+    #[allow(dead_code)]
     pub fn set(&mut self, idx: u32, name: &str, parent: u32, attrs: u32, size: u64, mtime: i64) {
+        self.set_times(idx, name, parent, attrs, size, mtime, mtime, mtime);
+    }
+
+    /// [`VolumeBuilder::set`] with separate creation and access times.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_times(
+        &mut self,
+        idx: u32,
+        name: &str,
+        parent: u32,
+        attrs: u32,
+        size: u64,
+        mtime: i64,
+        ctime: i64,
+        atime: i64,
+    ) {
         let name = if valid_name(name) { name } else { "?" };
-        let e = self.make_entry(name, parent, attrs, size, mtime);
+        let e = self.make_entry(name, parent, attrs, size, mtime, ctime, atime);
         let idx = idx as usize;
         if idx >= self.entries.len() {
             self.entries.resize(
@@ -667,14 +729,14 @@ where
 
 // ─── Disk cache ─────────────────────────────────────────────────────────────
 
-const CACHE_MAGIC: &[u8; 8] = b"FFSIDX\0\x02";
+const CACHE_MAGIC: &[u8; 8] = b"FFSIDX\0\x03";
 /// Largest cache file that is read: about 40 million entries at roughly 100 bytes each.
 const MAX_CACHE_BYTES: u64 = 4 << 30;
 /// Most entries a cache may hold, the NTFS reader's record limit. The file size alone allowed
 /// over 100 million, whose parsed tables and checks need well over 12 GiB.
 const MAX_CACHE_ENTRIES: usize = 64 << 20;
 /// Serialized size of one [`Entry`].
-const ENTRY_BYTES: usize = 36;
+const ENTRY_BYTES: usize = 52;
 
 /// `%LOCALAPPDATA%\H-DesktopSearch` on Windows, `~/Library/Caches/H-DesktopSearch` on macOS, elsewhere
 /// `$XDG_CACHE_HOME/h-desktop-search`, by default `~/.cache/h-desktop-search`, rather than the shared temporary
@@ -851,6 +913,8 @@ impl VolumeIndex {
                 w.write_all(&e.attrs.to_le_bytes())?;
                 w.write_all(&e.size.to_le_bytes())?;
                 w.write_all(&e.mtime.to_le_bytes())?;
+                w.write_all(&e.ctime.to_le_bytes())?;
+                w.write_all(&e.atime.to_le_bytes())?;
             }
             for order in [&self.by_name, &self.by_path, &self.by_size, &self.by_date] {
                 w.write_all(&(order.len() as u64).to_le_bytes())?;
@@ -929,6 +993,8 @@ impl VolumeIndex {
                 attrs: r.u32()?,
                 size: r.u64()?,
                 mtime: r.u64()? as i64,
+                ctime: r.u64()? as i64,
+                atime: r.u64()? as i64,
             };
             if e.parent != NONE && e.parent as usize >= count {
                 return Err(invalid("bad parent id"));

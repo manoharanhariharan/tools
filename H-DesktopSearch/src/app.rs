@@ -6,6 +6,7 @@ use crate::dialogs::{
     self, ContentSettingsDialog, DeleteDialog, FileTypesDialog, Outcome, RenameDialog, TextDialog,
 };
 use crate::export;
+use crate::extras::{ExtraCache, ExtraInfo};
 use crate::hotkey::{self, Background, BarSignals, DEFAULT_HOTKEY, Hotkey};
 use crate::icons::{self, Icon};
 use crate::index::{ATTR_HIDDEN, ATTR_SYSTEM, Index, SortKey, Source, data_dir};
@@ -52,6 +53,17 @@ const KEY_RIGHT_TAB: &str = "right_tab";
 const KEY_AUTO_UNIT: &str = "automatic_unit";
 const KEY_TIME_FORMAT: &str = "time_format";
 const KEY_SAVED_SEARCHES: &str = "saved_searches";
+const KEY_SETTINGS_PAGE: &str = "settings_page";
+const KEY_FOLDER_RULES: &str = "folder_rules";
+const KEY_BROWSER_FLAGS: &str = "browser_flags";
+const KEY_SCHEDULE_DAYS: &str = "schedule_days";
+const KEY_DAILY_TIME: &str = "daily_index_time";
+const KEY_CLOUD_MAX_MB: &str = "cloud_max_mb";
+const KEY_ADVANCED_FLAGS: &str = "advanced_flags";
+const KEY_CATEGORIES: &str = "categories_to_display";
+const KEY_VIEW_MODE: &str = "view_mode";
+const KEY_RECENT_SEARCHES: &str = "recent_searches";
+const KEY_REFINE: &str = "show_refine";
 
 /// Environment variable naming a PNG for one rendered frame (a developer aid for UI checks).
 const SCREENSHOT_VAR: &str = "HDS_SCREENSHOT";
@@ -361,21 +373,65 @@ enum ColumnKind {
     Name,
     Folder,
     Size,
-    Modified,
-    Extension,
     Attributes,
+    Extension,
+    Owner,
+    Modified,
+    Accessed,
+    Created,
     Kind,
+    Tags,
+    Checksum,
+    Permissions,
 }
 
 impl ColumnKind {
-    const ALL: [ColumnKind; 7] = [
+    const ALL: [ColumnKind; 13] = [
         ColumnKind::Name,
         ColumnKind::Folder,
         ColumnKind::Size,
-        ColumnKind::Modified,
-        ColumnKind::Extension,
         ColumnKind::Attributes,
+        ColumnKind::Extension,
+        ColumnKind::Owner,
+        ColumnKind::Modified,
+        ColumnKind::Accessed,
+        ColumnKind::Created,
         ColumnKind::Kind,
+        ColumnKind::Tags,
+        ColumnKind::Checksum,
+        ColumnKind::Permissions,
+    ];
+
+    /// The columns of the Visible columns menu, grouped like the reference menu.
+    const GROUPS: [(&'static str, &'static [ColumnKind]); 3] = [
+        (
+            "Common",
+            &[
+                ColumnKind::Name,
+                ColumnKind::Folder,
+                ColumnKind::Size,
+                ColumnKind::Attributes,
+                ColumnKind::Extension,
+                ColumnKind::Owner,
+            ],
+        ),
+        (
+            "Date and Time",
+            &[
+                ColumnKind::Modified,
+                ColumnKind::Accessed,
+                ColumnKind::Created,
+            ],
+        ),
+        (
+            "Others",
+            &[
+                ColumnKind::Kind,
+                ColumnKind::Tags,
+                ColumnKind::Checksum,
+                ColumnKind::Permissions,
+            ],
+        ),
     ];
 
     fn label(self) -> &'static str {
@@ -383,10 +439,16 @@ impl ColumnKind {
             ColumnKind::Name => "Name",
             ColumnKind::Folder => "Folder Path",
             ColumnKind::Size => "Size",
-            ColumnKind::Modified => "Last Modified",
-            ColumnKind::Extension => "Extension",
             ColumnKind::Attributes => "Attributes",
+            ColumnKind::Extension => "File Extension",
+            ColumnKind::Owner => "Owner",
+            ColumnKind::Modified => "Last Modified",
+            ColumnKind::Accessed => "Last Accessed",
+            ColumnKind::Created => "Creation Date",
             ColumnKind::Kind => "Type",
+            ColumnKind::Tags => "Tags",
+            ColumnKind::Checksum => "MD5 Checksum",
+            ColumnKind::Permissions => "Permissions",
         }
     }
 
@@ -396,22 +458,34 @@ impl ColumnKind {
             ColumnKind::Name => SortKey::Name,
             ColumnKind::Folder => SortKey::Path,
             ColumnKind::Size => SortKey::Size,
-            ColumnKind::Modified => SortKey::Modified,
-            ColumnKind::Extension => SortKey::Extension,
             ColumnKind::Attributes => SortKey::Attributes,
+            ColumnKind::Extension => SortKey::Extension,
+            ColumnKind::Owner => SortKey::Owner,
+            ColumnKind::Modified => SortKey::Modified,
+            ColumnKind::Accessed => SortKey::Accessed,
+            ColumnKind::Created => SortKey::Created,
             ColumnKind::Kind => SortKey::Kind,
+            ColumnKind::Tags => SortKey::Tags,
+            ColumnKind::Checksum => SortKey::Checksum,
+            ColumnKind::Permissions => SortKey::Permissions,
         }
     }
 
-    fn bit(self) -> u8 {
+    fn bit(self) -> u16 {
         match self {
             ColumnKind::Name => 1 << 0,
             ColumnKind::Folder => 1 << 1,
             ColumnKind::Size => 1 << 2,
-            ColumnKind::Modified => 1 << 3,
+            ColumnKind::Attributes => 1 << 3,
             ColumnKind::Extension => 1 << 4,
-            ColumnKind::Attributes => 1 << 5,
-            ColumnKind::Kind => 1 << 6,
+            ColumnKind::Owner => 1 << 5,
+            ColumnKind::Modified => 1 << 6,
+            ColumnKind::Accessed => 1 << 7,
+            ColumnKind::Created => 1 << 8,
+            ColumnKind::Kind => 1 << 9,
+            ColumnKind::Tags => 1 << 10,
+            ColumnKind::Checksum => 1 << 11,
+            ColumnKind::Permissions => 1 << 12,
         }
     }
 
@@ -422,10 +496,16 @@ impl ColumnKind {
             ColumnKind::Name => (280.0, 120.0),
             ColumnKind::Folder => (300.0, 140.0),
             ColumnKind::Size => (85.0, 60.0),
-            ColumnKind::Modified => (135.0, 80.0),
-            ColumnKind::Extension => (75.0, 55.0),
             ColumnKind::Attributes => (95.0, 60.0),
+            ColumnKind::Extension => (90.0, 60.0),
+            ColumnKind::Owner => (140.0, 80.0),
+            ColumnKind::Modified => (135.0, 80.0),
+            ColumnKind::Accessed => (135.0, 80.0),
+            ColumnKind::Created => (135.0, 80.0),
             ColumnKind::Kind => (110.0, 60.0),
+            ColumnKind::Tags => (100.0, 60.0),
+            ColumnKind::Checksum => (160.0, 100.0),
+            ColumnKind::Permissions => (100.0, 70.0),
         }
     }
 
@@ -435,10 +515,16 @@ impl ColumnKind {
             ColumnKind::Name => 'n',
             ColumnKind::Folder => 'p',
             ColumnKind::Size => 's',
-            ColumnKind::Modified => 'm',
-            ColumnKind::Extension => 'e',
             ColumnKind::Attributes => 'a',
+            ColumnKind::Extension => 'e',
+            ColumnKind::Owner => 'o',
+            ColumnKind::Modified => 'm',
+            ColumnKind::Accessed => 'l',
+            ColumnKind::Created => 'c',
             ColumnKind::Kind => 't',
+            ColumnKind::Tags => 'g',
+            ColumnKind::Checksum => 'h',
+            ColumnKind::Permissions => 'r',
         }
     }
 
@@ -452,7 +538,7 @@ impl ColumnKind {
 
 /// The visible columns as a bit set, remembered between sessions.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct Columns(u8);
+struct Columns(u16);
 
 impl Default for Columns {
     fn default() -> Self {
@@ -565,6 +651,282 @@ impl RightTab {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum SettingsPage {
+    #[default]
+    Files,
+    Browsers,
+    Indexing,
+    Advanced,
+    Appearance,
+    Search,
+}
+
+impl SettingsPage {
+    const ALL: [SettingsPage; 6] = [
+        SettingsPage::Files,
+        SettingsPage::Browsers,
+        SettingsPage::Indexing,
+        SettingsPage::Advanced,
+        SettingsPage::Appearance,
+        SettingsPage::Search,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            SettingsPage::Files => "Files",
+            SettingsPage::Browsers => "Browsers",
+            SettingsPage::Indexing => "Indexing & Performance",
+            SettingsPage::Advanced => "Advanced",
+            SettingsPage::Appearance => "Appearance",
+            SettingsPage::Search => "Search & hotkey",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            SettingsPage::Files => "files",
+            SettingsPage::Browsers => "browsers",
+            SettingsPage::Indexing => "indexing",
+            SettingsPage::Advanced => "advanced",
+            SettingsPage::Appearance => "appearance",
+            SettingsPage::Search => "search",
+        }
+    }
+
+    fn from_key(key: &str) -> SettingsPage {
+        Self::ALL
+            .into_iter()
+            .find(|page| page.key() == key)
+            .unwrap_or_default()
+    }
+}
+
+/// What indexing does with a folder rule's path.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum FolderAction {
+    #[default]
+    Include,
+    Skip,
+}
+
+impl FolderAction {
+    fn label(self) -> &'static str {
+        match self {
+            FolderAction::Include => "Folders and subfolders",
+            FolderAction::Skip => "Skip all",
+        }
+    }
+}
+
+/// One row in the Files page's folder table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FolderRule {
+    path: PathBuf,
+    action: FolderAction,
+    priority: bool,
+}
+
+/// How the results are drawn.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum ViewMode {
+    #[default]
+    Standard,
+    Detailed,
+    Thumbnail,
+}
+
+impl ViewMode {
+    const ALL: [ViewMode; 3] = [ViewMode::Standard, ViewMode::Detailed, ViewMode::Thumbnail];
+
+    fn label(self) -> &'static str {
+        match self {
+            ViewMode::Standard => "Standard",
+            ViewMode::Detailed => "Detailed",
+            ViewMode::Thumbnail => "Thumbnail",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            ViewMode::Standard => "standard",
+            ViewMode::Detailed => "detailed",
+            ViewMode::Thumbnail => "thumbnail",
+        }
+    }
+
+    fn from_key(key: &str) -> ViewMode {
+        Self::ALL
+            .into_iter()
+            .find(|mode| mode.key() == key)
+            .unwrap_or_default()
+    }
+}
+
+/// The category tabs under the search boxes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CategoryTab {
+    All,
+    Files,
+    Folders,
+    Pictures,
+    Music,
+    Videos,
+    Documents,
+    Archives,
+    Code,
+}
+
+impl CategoryTab {
+    const ALL: [CategoryTab; 9] = [
+        CategoryTab::All,
+        CategoryTab::Files,
+        CategoryTab::Folders,
+        CategoryTab::Pictures,
+        CategoryTab::Music,
+        CategoryTab::Videos,
+        CategoryTab::Documents,
+        CategoryTab::Archives,
+        CategoryTab::Code,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            CategoryTab::All => "All",
+            CategoryTab::Files => "Files",
+            CategoryTab::Folders => "Folders",
+            CategoryTab::Pictures => "Pictures",
+            CategoryTab::Music => "Music",
+            CategoryTab::Videos => "Videos",
+            CategoryTab::Documents => "Documents",
+            CategoryTab::Archives => "Archives",
+            CategoryTab::Code => "Code",
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            CategoryTab::All => Icon::Panel,
+            CategoryTab::Files => Icon::Document,
+            CategoryTab::Folders => Icon::Folder,
+            CategoryTab::Pictures => Icon::Image,
+            CategoryTab::Music => Icon::Audio,
+            CategoryTab::Videos => Icon::Video,
+            CategoryTab::Documents => Icon::Text,
+            CategoryTab::Archives => Icon::Archive,
+            CategoryTab::Code => Icon::Code,
+        }
+    }
+
+    /// The bit for the categories-to-display setting; `All` is always shown.
+    fn display_bit(self) -> u8 {
+        match self {
+            CategoryTab::All => 0,
+            CategoryTab::Files => 1 << 0,
+            CategoryTab::Folders => 1 << 1,
+            CategoryTab::Pictures => 1 << 2,
+            CategoryTab::Music => 1 << 3,
+            CategoryTab::Videos => 1 << 4,
+            CategoryTab::Documents => 1 << 5,
+            CategoryTab::Archives => 1 << 6,
+            CategoryTab::Code => 1 << 7,
+        }
+    }
+
+    /// The query fragment this tab filters by, if any.
+    fn filter_term(self) -> Option<&'static str> {
+        match self {
+            CategoryTab::All => None,
+            CategoryTab::Files => Some("file:"),
+            CategoryTab::Folders => Some("folder:"),
+            CategoryTab::Pictures => Some("ext:png;jpg;jpeg;gif;bmp;webp;ico;svg;tif;tiff;heic"),
+            CategoryTab::Music => Some("ext:mp3;wav;flac;aac;ogg;wma;m4a;opus;mid;midi"),
+            CategoryTab::Videos => Some("ext:mp4;mkv;avi;mov;wmv;webm;flv;mpg;mpeg;m4v"),
+            CategoryTab::Documents => {
+                Some("ext:pdf;doc;docx;odt;rtf;txt;md;xls;xlsx;ods;csv;ppt;pptx;odp")
+            }
+            CategoryTab::Archives => Some("ext:zip;7z;rar;tar;gz;bz2;xz;iso;cab"),
+            CategoryTab::Code => Some(
+                "ext:rs;c;h;cpp;hpp;cs;java;js;ts;tsx;jsx;py;go;rb;php;swift;kt;kts;html;css;scss;json;xml;yml;yaml;toml;sql;sh;bat;cmd;ps1;lua;pl",
+            ),
+        }
+    }
+}
+
+/// The refinements shown in the left Refine pane.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum RefineKind {
+    Date,
+    CreationDate,
+    Keywords,
+    Filename,
+}
+
+impl RefineKind {
+    const ALL: [RefineKind; 4] = [
+        RefineKind::Date,
+        RefineKind::CreationDate,
+        RefineKind::Keywords,
+        RefineKind::Filename,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            RefineKind::Date => "Date",
+            RefineKind::CreationDate => "Creation Date",
+            RefineKind::Keywords => "Keywords",
+            RefineKind::Filename => "Filename",
+        }
+    }
+
+    fn is_date(self) -> bool {
+        matches!(self, RefineKind::Date | RefineKind::CreationDate)
+    }
+}
+
+/// One refinement row: a date choice or a free-text filter.
+#[derive(Clone, Debug)]
+struct Refinement {
+    kind: RefineKind,
+    /// Index into [`REFINE_DATES`] for date fields.
+    date: usize,
+    text: String,
+}
+
+const REFINE_DATES: [&str; 5] = [
+    "Any time",
+    "Today",
+    "Last 7 days",
+    "Last 30 days",
+    "This year",
+];
+
+impl Refinement {
+    fn term(&self) -> Option<String> {
+        if self.kind.is_date() {
+            match self.date {
+                1 => Some("dm:today".into()),
+                2 => Some("dm:7d".into()),
+                3 => Some("dm:30d".into()),
+                4 => Some("dm:1y".into()),
+                _ => None,
+            }
+        } else {
+            let text = self.text.trim();
+            if text.is_empty() {
+                None
+            } else {
+                let quoted = if text.contains(' ') {
+                    format!("\"{}\"", text.replace('"', ""))
+                } else {
+                    text.to_string()
+                };
+                Some(quoted)
+            }
+        }
+    }
+}
+
 /// Work that finished on a worker thread and has a message for the status bar.
 enum Maintenance {
     Deleted(usize),
@@ -673,6 +1035,8 @@ pub struct HDesktopSearchApp {
     column_order: Vec<ColumnKind>,
     /// The column being dragged in the results header, if any.
     dragging_column: Option<ColumnKind>,
+    /// Lazy owner/permissions/checksum values for the extra columns.
+    extra_cache: ExtraCache,
     auto_unit: bool,
     time_format: TimeFormat,
     right_tab: RightTab,
@@ -772,6 +1136,22 @@ pub struct HDesktopSearchApp {
     extra_text: String,
     max_age_minutes: u64,
     theme: ThemeMode,
+    /// Settings dialog state and the extra settings pages.
+    settings_page: SettingsPage,
+    folder_rules: Vec<FolderRule>,
+    selected_folder_rule: Option<usize>,
+    browser_flags: u8,
+    schedule_days: u64,
+    daily_index_time: String,
+    cloud_max_mb: u64,
+    advanced_flags: u8,
+    categories_to_display: u8,
+    view_mode: ViewMode,
+    recent_searches: Vec<String>,
+    show_refine: bool,
+    refinements: Vec<Refinement>,
+    active_category: CategoryTab,
+    category_counts: [usize; 9],
     show_settings: bool,
     /// Settings was shown on the last pass, so that closing it, however it happens, is noticed.
     settings_shown: bool,
@@ -845,6 +1225,48 @@ impl HDesktopSearchApp {
         };
         theme::set_mode(theme_mode);
         theme::install(&cc.egui_ctx);
+        let settings_page = get(KEY_SETTINGS_PAGE)
+            .map(|s| SettingsPage::from_key(&s))
+            .unwrap_or_default();
+        let drives = fixed_drives();
+        let folder_rules = get(KEY_FOLDER_RULES)
+            .map(|s| decode_folder_rules(&s))
+            .filter(|rules| !rules.is_empty())
+            .unwrap_or_else(|| default_folder_rules(&drives));
+        let browser_flags = get(KEY_BROWSER_FLAGS)
+            .unwrap_or_default()
+            .bytes()
+            .fold(0u8, |bits, byte| bits | browser_flag_bit(byte));
+        let schedule_days = get(KEY_SCHEDULE_DAYS)
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(4)
+            .clamp(1, 365);
+        let daily_index_time = get(KEY_DAILY_TIME).unwrap_or_else(|| "00:00".into());
+        let cloud_max_mb = get(KEY_CLOUD_MAX_MB)
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(50)
+            .clamp(1, 4096);
+        let advanced_flags = get(KEY_ADVANCED_FLAGS)
+            .unwrap_or_else(|| "hs".into())
+            .bytes()
+            .fold(0u8, |bits, byte| bits | advanced_flag_bit(byte));
+        let categories_to_display = get(KEY_CATEGORIES)
+            .and_then(|s| s.parse::<u8>().ok())
+            .unwrap_or(u8::MAX);
+        let view_mode = get(KEY_VIEW_MODE)
+            .map(|s| ViewMode::from_key(&s))
+            .unwrap_or_default();
+        let recent_searches = get(KEY_RECENT_SEARCHES)
+            .map(|s| {
+                s.lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .map(str::to_string)
+                    .take(20)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let show_refine = get(KEY_REFINE).is_some_and(|s| s == "1");
         // A small copy of the application icon for the tab strip, decoded once.
         let logo = {
             let image = image::load_from_memory(include_bytes!("../assets/logos/icon.png"))
@@ -928,6 +1350,10 @@ impl HDesktopSearchApp {
             columns,
             column_order,
             dragging_column: None,
+            extra_cache: ExtraCache::new({
+                let ctx = cc.egui_ctx.clone();
+                move || ctx.request_repaint()
+            }),
             auto_unit,
             time_format,
             right_tab,
@@ -987,6 +1413,28 @@ impl HDesktopSearchApp {
             extra_text: join_paths(&extra_folders),
             max_age_minutes,
             theme: theme_mode,
+            settings_page,
+            folder_rules,
+            selected_folder_rule: None,
+            browser_flags,
+            schedule_days,
+            daily_index_time,
+            cloud_max_mb,
+            advanced_flags,
+            categories_to_display,
+            view_mode,
+            recent_searches,
+            show_refine,
+            refinements: RefineKind::ALL
+                .into_iter()
+                .map(|kind| Refinement {
+                    kind,
+                    date: 0,
+                    text: String::new(),
+                })
+                .collect(),
+            active_category: CategoryTab::All,
+            category_counts: [0; 9],
             show_settings: false,
             settings_shown: false,
             show_help: false,
@@ -1248,6 +1696,7 @@ impl HDesktopSearchApp {
             self.hits = res.hits;
             self.shown = res.index;
             self.shown_sort = res.sort;
+            self.category_counts = category_counts(&self.shown, &self.hits);
             // Adding up a very long list on every search would cost more than the search itself.
             self.shown_bytes = (self.hits.len() <= 200_000).then(|| {
                 self.hits
@@ -1314,14 +1763,97 @@ impl HDesktopSearchApp {
         }
     }
 
-    /// The query the search engine runs: the typed text plus the ribbon's filters.
+    /// The query the search engine runs: the typed text plus the ribbon's filters, the selected
+    /// category tab and the left Refine pane's filters.
     fn effective_query(&self) -> String {
-        compose_query(
+        let mut query = compose_query(
             &self.query,
             &self.type_filters,
             self.include_files,
             self.include_folders,
-        )
+        );
+        if let Some(term) = self.active_category.filter_term() {
+            if !query.is_empty() {
+                query.push(' ');
+            }
+            query.push_str(term);
+        }
+        for refinement in &self.refinements {
+            if let Some(term) = refinement.term() {
+                if !query.is_empty() {
+                    query.push(' ');
+                }
+                query.push_str(&term);
+            }
+        }
+        query
+    }
+
+    fn saved_search_terms_enabled(&self) -> bool {
+        self.advanced_flags & (1 << 1) != 0
+    }
+
+    fn search_as_you_type_enabled(&self) -> bool {
+        self.advanced_flags & (1 << 2) != 0
+    }
+
+    fn remember_search(&mut self) {
+        if !self.saved_search_terms_enabled() {
+            return;
+        }
+        let query = self.query.trim();
+        if query.is_empty() {
+            return;
+        }
+        self.recent_searches.retain(|saved| saved != query);
+        self.recent_searches.insert(0, query.to_string());
+        self.recent_searches.truncate(20);
+    }
+
+    /// Applies the Files page's folder table to the indexer.
+    fn apply_folder_rules(&mut self) {
+        let mut excluded_paths = Vec::new();
+        let mut extra_paths = Vec::new();
+        let mut drive_rules = Vec::new();
+        for rule in &self.folder_rules {
+            if let Some(letter) = drive_root_letter(&rule.path) {
+                drive_rules.push((letter, rule.action == FolderAction::Include));
+            } else if rule.action == FolderAction::Skip {
+                excluded_paths.push(rule.path.clone());
+            } else {
+                extra_paths.push(rule.path.clone());
+            }
+        }
+        for (letter, include) in drive_rules {
+            let included_now = !self.excluded.contains(&letter);
+            if include == included_now {
+                continue;
+            }
+            if include {
+                self.excluded.remove(&letter);
+                if let Some(drive) = self.drives.iter().find(|d| d.letter == letter).cloned() {
+                    self.indexer.start(vec![drive], self.max_age(), false);
+                }
+            } else {
+                self.excluded.insert(letter);
+                self.indexer.remove(letter);
+                self.index = self.index.without_volume(letter);
+                self.publish_index();
+            }
+        }
+        let exclusions_changed =
+            normalize_folder_list(excluded_paths.clone()) != self.excluded_folders;
+        let extras_changed = normalize_folder_list(extra_paths.clone()) != self.extra_folders;
+        if exclusions_changed {
+            self.set_excluded_folders(excluded_paths);
+        }
+        if extras_changed {
+            self.set_extra_folders(extra_paths);
+        }
+        self.submit_search();
+        if !exclusions_changed && !extras_changed {
+            self.set_status("Folder rules applied.");
+        }
     }
 
     /// Adds a term (a date or size filter) to the search box and searches again.
@@ -1596,10 +2128,14 @@ impl HDesktopSearchApp {
     }
 
     fn request_preview(&mut self, path: PathBuf, is_dir: bool) {
+        self.request_preview_page(path, is_dir, 0);
+    }
+
+    fn request_preview_page(&mut self, path: PathBuf, is_dir: bool, page: usize) {
         self.preview = None;
         self.edit_when_ready = false;
         self.preview_request = Some(path.clone());
-        self.preview_loader.submit(path, is_dir);
+        self.preview_loader.submit_page(path, is_dir, page);
     }
 
     /// Starts editing the loaded preview. A truncated text preview is first read in full on the
@@ -3033,11 +3569,15 @@ impl HDesktopSearchApp {
                 "Choose the columns of the result list",
                 |ui| {
                     let mut columns = self.columns;
-                    for kind in self.column_order.clone() {
-                        let mut on = columns.shows(kind);
-                        if ui.checkbox(&mut on, kind.label()).changed() {
-                            columns.set(kind, on);
+                    for (group, kinds) in ColumnKind::GROUPS {
+                        ui.label(RichText::new(group).small().color(theme::muted()));
+                        for &kind in kinds {
+                            let mut on = columns.shows(kind);
+                            if ui.checkbox(&mut on, kind.label()).changed() {
+                                columns.set(kind, on);
+                            }
                         }
+                        ui.add_space(3.0);
                     }
                     if ColumnKind::ALL.iter().all(|kind| !columns.shows(*kind)) {
                         columns.set(ColumnKind::Name, true);
@@ -3222,6 +3762,12 @@ impl HDesktopSearchApp {
                     SortKey::Extension,
                     SortKey::Attributes,
                     SortKey::Kind,
+                    SortKey::Owner,
+                    SortKey::Accessed,
+                    SortKey::Created,
+                    SortKey::Tags,
+                    SortKey::Checksum,
+                    SortKey::Permissions,
                 ] {
                     if ui
                         .selectable_label(self.sort.key == key, sort_label(key))
@@ -3324,7 +3870,11 @@ impl HDesktopSearchApp {
                             response.request_focus();
                             self.focus_search = false;
                         }
-                        let mut changed = response.changed();
+                        let text_changed = response.changed();
+                        let enter_pressed = ui.input(|i| i.key_pressed(egui::Key::Enter))
+                            && (response.has_focus() || response.lost_focus());
+                        let lost_focus = response.lost_focus();
+                        let mut toggles_changed = false;
                         // Saving a search belongs beside the search it saves, not at the far
                         // end of the ribbon.
                         let (save_rect, save) = ui
@@ -3344,7 +3894,8 @@ impl HDesktopSearchApp {
                                 "",
                             ));
                         }
-                        let mut toggle = |on: &mut bool, label: &str, tip: &str| {                            let response = ui
+                        let mut toggle = |on: &mut bool, label: &str, tip: &str| {
+                            let response = ui
                                 .add(
                                     egui::Button::new(RichText::new(label).monospace())
                                         .selected(*on)
@@ -3353,14 +3904,20 @@ impl HDesktopSearchApp {
                                 .on_hover_text(tip);
                             if response.clicked() {
                                 *on = !*on;
-                                changed = true;
+                                toggles_changed = true;
                             }
                         };
                         toggle(&mut self.options.regex, ".*", "Regular expression");
                         toggle(&mut self.options.match_path, "\\", "Match the whole path");
                         toggle(&mut self.options.match_case, "Aa", "Match case");
-                        if changed {
+                        if toggles_changed
+                            || (text_changed && self.search_as_you_type_enabled())
+                            || enter_pressed
+                        {
                             self.options_changed();
+                        }
+                        if enter_pressed || lost_focus {
+                            self.remember_search();
                         }
                     });
                 });
@@ -3426,6 +3983,8 @@ impl HDesktopSearchApp {
                 format!("Content search: {err}"),
             );
         }
+        // The category tabs under the search boxes, like the reference's icon strip.
+        self.category_tabs(ui);
         // What the results are filtered to, like the reference's filter chips.
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Filters:").color(theme::muted()));
@@ -3465,6 +4024,224 @@ impl HDesktopSearchApp {
         self.submit_search();
         if !self.content_query.trim().is_empty() {
             self.schedule_content();
+        }
+    }
+
+    /// The icon-and-count category tabs under the search boxes.
+    fn category_tabs(&mut self, ui: &mut egui::Ui) {
+        let mut picked: Option<CategoryTab> = None;
+        let mut refine_toggled = false;
+        let mut reset = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (index, tab) in CategoryTab::ALL.into_iter().enumerate() {
+                if tab != CategoryTab::All && self.categories_to_display & tab.display_bit() == 0 {
+                    continue;
+                }
+                let selected = self.active_category == tab;
+                let count = self.category_counts[index];
+                let font = egui::FontId::proportional(12.0);
+                let label_galley = ui.painter().layout_no_wrap(
+                    tab.label().to_owned(),
+                    font.clone(),
+                    theme::text(),
+                );
+                let count_text = (index == 0 || count > 0).then(|| group_digits(count));
+                let count_width = count_text.as_ref().map_or(0.0, |text| {
+                    ui.painter()
+                        .layout_no_wrap(
+                            text.clone(),
+                            egui::FontId::proportional(11.0),
+                            theme::muted(),
+                        )
+                        .size()
+                        .x
+                        + 7.0
+                });
+                let width = 30.0 + label_galley.size().x + count_width;
+                let (rect, response) =
+                    ui.allocate_exact_size(egui::vec2(width, 28.0), egui::Sense::click());
+                if selected {
+                    ui.painter().rect_filled(rect, 3.0, theme::accent_dim());
+                    ui.painter().rect_stroke(
+                        rect,
+                        3.0,
+                        Stroke::new(1.0, theme::accent()),
+                        egui::StrokeKind::Inside,
+                    );
+                } else if response.hovered() {
+                    ui.painter().rect_filled(rect, 3.0, theme::widget_hover());
+                }
+                let icon_rect = egui::Rect::from_min_size(
+                    egui::pos2(rect.left() + 6.0, rect.center().y - 8.0),
+                    egui::vec2(16.0, 16.0),
+                );
+                icons::paint_colorful(ui.painter(), icon_rect, tab.icon());
+                ui.painter().text(
+                    egui::pos2(icon_rect.right() + 4.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    tab.label(),
+                    font,
+                    theme::text(),
+                );
+                if let Some(count_text) = count_text {
+                    ui.painter().text(
+                        egui::pos2(rect.right() - 6.0, rect.center().y),
+                        egui::Align2::RIGHT_CENTER,
+                        count_text,
+                        egui::FontId::proportional(11.0),
+                        theme::muted(),
+                    );
+                }
+                if response
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    picked = Some(tab);
+                }
+            }
+            ui.separator();
+            if ui
+                .selectable_label(self.show_refine, "Refine")
+                .on_hover_text("Show or hide the refinement pane")
+                .clicked()
+            {
+                refine_toggled = true;
+            }
+            if ui
+                .button("Reset")
+                .on_hover_text("Clear the query, filters and refinements")
+                .clicked()
+            {
+                reset = true;
+            }
+        });
+        if let Some(tab) = picked
+            && self.active_category != tab
+        {
+            self.active_category = tab;
+            self.submit_search();
+        }
+        if refine_toggled {
+            self.show_refine = !self.show_refine;
+        }
+        if reset {
+            self.query.clear();
+            self.type_filters.clear();
+            self.include_files = true;
+            self.include_folders = true;
+            self.active_category = CategoryTab::All;
+            for refinement in &mut self.refinements {
+                refinement.date = 0;
+                refinement.text.clear();
+            }
+            self.submit_search();
+            self.focus_search = true;
+        }
+    }
+
+    /// The collapsible left Refine pane.
+    fn refine_panel(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.heading("Refine");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .small_button("×")
+                    .on_hover_text("Hide refinements")
+                    .clicked()
+                {
+                    self.show_refine = false;
+                }
+            });
+        });
+        ui.separator();
+        let mut changed = false;
+        let mut remove = None;
+        let mut add: Option<RefineKind> = None;
+        for (index, refinement) in self.refinements.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                if refinement.kind.is_date() {
+                    ui.label(
+                        RichText::new(refinement.kind.label())
+                            .small()
+                            .color(theme::muted()),
+                    );
+                    egui::ComboBox::from_id_salt(("refine_date", index))
+                        .selected_text(REFINE_DATES[refinement.date])
+                        .width(132.0)
+                        .show_ui(ui, |ui| {
+                            for (choice, label) in REFINE_DATES.iter().enumerate() {
+                                if ui
+                                    .selectable_label(refinement.date == choice, *label)
+                                    .clicked()
+                                {
+                                    refinement.date = choice;
+                                    changed = true;
+                                }
+                            }
+                        });
+                } else {
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut refinement.text)
+                            .hint_text(refinement.kind.label())
+                            .desired_width(156.0),
+                    );
+                    if response.changed() {
+                        changed = true;
+                    }
+                }
+                if ui
+                    .small_button("×")
+                    .on_hover_text("Remove this refinement")
+                    .clicked()
+                {
+                    remove = Some(index);
+                }
+            });
+            ui.add_space(3.0);
+        }
+        if let Some(index) = remove {
+            self.refinements.remove(index);
+            changed = true;
+        }
+        ui.separator();
+        let missing: Vec<RefineKind> = RefineKind::ALL
+            .into_iter()
+            .filter(|kind| !self.refinements.iter().any(|r| r.kind == *kind))
+            .collect();
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("add_refinement")
+                .selected_text("Add a refinement")
+                .width(156.0)
+                .show_ui(ui, |ui| {
+                    for kind in &missing {
+                        if ui.button(kind.label()).clicked() {
+                            add = Some(*kind);
+                            ui.close();
+                        }
+                    }
+                    if missing.is_empty() {
+                        ui.weak("All refinements are shown.");
+                    }
+                });
+            if ui
+                .button("+")
+                .on_hover_text("Add the next refinement")
+                .clicked()
+                && let Some(kind) = missing.first()
+            {
+                add = Some(*kind);
+            }
+        });
+        if let Some(kind) = add {
+            self.refinements.push(Refinement {
+                kind,
+                date: 0,
+                text: String::new(),
+            });
+        }
+        if changed {
+            self.submit_search();
         }
     }
 
@@ -3587,6 +4364,38 @@ impl HDesktopSearchApp {
     }
 
     fn results_table(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        // The results caption and the display-type picker (Standard / Detailed / Thumbnail).
+        let mut new_view_mode = self.view_mode;
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "{} item{} found",
+                    group_digits(self.hits.len()),
+                    if self.hits.len() == 1 { "" } else { "s" }
+                ))
+                .strong(),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                egui::ComboBox::from_id_salt("result_view_mode")
+                    .selected_text(new_view_mode.label())
+                    .width(100.0)
+                    .show_ui(ui, |ui| {
+                        for mode in ViewMode::ALL {
+                            if ui
+                                .selectable_label(new_view_mode == mode, mode.label())
+                                .clicked()
+                            {
+                                new_view_mode = mode;
+                            }
+                        }
+                    });
+                ui.label(RichText::new("View:").color(theme::muted()));
+            });
+        });
+        if new_view_mode != self.view_mode {
+            self.view_mode = new_view_mode;
+        }
+        ui.add_space(2.0);
         if self.hits.is_empty() {
             let (title, hint, action) = if self.index.volumes.is_empty() && self.indexer.is_busy() {
                 (
@@ -3660,7 +4469,15 @@ impl HDesktopSearchApp {
         }
 
         let columns = visible_columns(self.columns, &self.column_order);
-        let row_height = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
+        if self.view_mode == ViewMode::Thumbnail {
+            self.results_grid(ui, ctx);
+            return;
+        }
+        let row_height = ui.text_style_height(&egui::TextStyle::Body)
+            + match self.view_mode {
+                ViewMode::Detailed => 16.0,
+                _ => 6.0,
+            };
         self.visible_rows = ((ui.available_height() - 24.0) / row_height).max(1.0) as usize;
         let mut clicked: Option<(usize, Modifiers)> = None;
         let mut double_clicked: Option<usize> = None;
@@ -3693,94 +4510,111 @@ impl HDesktopSearchApp {
         }
 
         let sort = self.sort;
+        let need_checksum = columns.contains(&ColumnKind::Checksum);
+        let needs_extras = columns.iter().any(|kind| {
+            matches!(
+                kind,
+                ColumnKind::Owner
+                    | ColumnKind::Tags
+                    | ColumnKind::Checksum
+                    | ColumnKind::Permissions
+            )
+        });
         table
-            .header(24.0, |mut header| {
-                for (position, kind) in columns.iter().enumerate() {
-                    header.col(|ui| {
-                        // A flat, ruled header band: the table reads as a grid rather than a
-                        // floating list.
-                        let cell = ui.max_rect();
-                        ui.painter().rect_filled(cell, 0.0, theme::panel_2());
-                        ui.painter().line_segment(
-                            [cell.left_bottom(), cell.right_bottom()],
-                            Stroke::new(1.0, theme::grid()),
-                        );
-                        if position + 1 < columns.len() {
+            .header(
+                if self.view_mode == ViewMode::Detailed {
+                    28.0
+                } else {
+                    24.0
+                },
+                |mut header| {
+                    for (position, kind) in columns.iter().enumerate() {
+                        header.col(|ui| {
+                            // A flat, ruled header band: the table reads as a grid rather than a
+                            // floating list.
+                            let cell = ui.max_rect();
+                            ui.painter().rect_filled(cell, 0.0, theme::panel_2());
                             ui.painter().line_segment(
-                                [cell.right_top(), cell.right_bottom()],
+                                [cell.left_bottom(), cell.right_bottom()],
                                 Stroke::new(1.0, theme::grid()),
                             );
-                        }
-                        let key = kind.sort_key();
-                        let hit = cell.shrink2(egui::vec2(3.0, 0.0));
-                        let response = ui.interact(
-                            hit,
-                            ui.scope_id().with(("column_header", position)),
-                            egui::Sense::click_and_drag(),
-                        );
-                        if ui.input(|i| i.pointer.any_released()) {
-                            dragging = None;
-                        }
-                        if dragging == Some(*kind) {
-                            ui.painter().rect_filled(hit, 2.0, theme::accent_dim());
-                        } else if response.hovered() {
-                            ui.painter().rect_filled(hit, 2.0, theme::widget_hover());
-                        }
-                        let text_color = if sort.key == key {
-                            theme::accent()
-                        } else {
-                            theme::text()
-                        };
-                        ui.painter().text(
-                            egui::pos2(hit.left() + 4.0, hit.center().y),
-                            egui::Align2::LEFT_CENTER,
-                            kind.label(),
-                            egui::FontId::proportional(13.0),
-                            text_color,
-                        );
-                        if sort.key == key {
-                            let marker = egui::Rect::from_center_size(
-                                egui::pos2(hit.right() - 8.0, hit.center().y),
-                                egui::vec2(8.0, 8.0),
+                            if position + 1 < columns.len() {
+                                ui.painter().line_segment(
+                                    [cell.right_top(), cell.right_bottom()],
+                                    Stroke::new(1.0, theme::grid()),
+                                );
+                            }
+                            let key = kind.sort_key();
+                            let hit = cell.shrink2(egui::vec2(3.0, 0.0));
+                            let response = ui.interact(
+                                hit,
+                                ui.scope_id().with(("column_header", position)),
+                                egui::Sense::click_and_drag(),
                             );
-                            icons::paint_triangle(
-                                ui.painter(),
-                                marker,
-                                !sort.descending,
-                                theme::accent(),
+                            if ui.input(|i| i.pointer.any_released()) {
+                                dragging = None;
+                            }
+                            if dragging == Some(*kind) {
+                                ui.painter().rect_filled(hit, 2.0, theme::accent_dim());
+                            } else if response.hovered() {
+                                ui.painter().rect_filled(hit, 2.0, theme::widget_hover());
+                            }
+                            let text_color = if sort.key == key {
+                                theme::accent()
+                            } else {
+                                theme::text()
+                            };
+                            ui.painter().text(
+                                egui::pos2(hit.left() + 4.0, hit.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                kind.label(),
+                                egui::FontId::proportional(13.0),
+                                text_color,
                             );
-                        }
-                        if response.clicked() {
-                            header_click = Some(key);
-                        }
-                        if response.drag_started() {
-                            dragging = Some(*kind);
-                        }
-                        if response.drag_stopped() {
-                            dragging = None;
-                        }
-                        if let Some(source) = dragging
-                            && source != *kind
-                            && ui.input(|i| {
-                                i.pointer.any_down()
-                                    && i.pointer
-                                        .interact_pos()
-                                        .is_some_and(|pointer| hit.contains(pointer))
-                            })
-                        {
-                            reorder = Some((source, *kind));
-                        }
-                        let cursor = if dragging.is_some() {
-                            egui::CursorIcon::Grabbing
-                        } else {
-                            egui::CursorIcon::Grab
-                        };
-                        response
-                            .on_hover_cursor(cursor)
-                            .on_hover_text("Click to sort · drag to reorder");
-                    });
-                }
-            })
+                            if sort.key == key {
+                                let marker = egui::Rect::from_center_size(
+                                    egui::pos2(hit.right() - 8.0, hit.center().y),
+                                    egui::vec2(8.0, 8.0),
+                                );
+                                icons::paint_triangle(
+                                    ui.painter(),
+                                    marker,
+                                    !sort.descending,
+                                    theme::accent(),
+                                );
+                            }
+                            if response.clicked() {
+                                header_click = Some(key);
+                            }
+                            if response.drag_started() {
+                                dragging = Some(*kind);
+                            }
+                            if response.drag_stopped() {
+                                dragging = None;
+                            }
+                            if let Some(source) = dragging
+                                && source != *kind
+                                && ui.input(|i| {
+                                    i.pointer.any_down()
+                                        && i.pointer
+                                            .interact_pos()
+                                            .is_some_and(|pointer| hit.contains(pointer))
+                                })
+                            {
+                                reorder = Some((source, *kind));
+                            }
+                            let cursor = if dragging.is_some() {
+                                egui::CursorIcon::Grabbing
+                            } else {
+                                egui::CursorIcon::Grab
+                            };
+                            response
+                                .on_hover_cursor(cursor)
+                                .on_hover_text("Click to sort · drag to reorder");
+                        });
+                    }
+                },
+            )
             .body(|body| {
                 body.rows(row_height, self.hits.len(), |mut row| {
                     let i = row.index();
@@ -3790,6 +4624,13 @@ impl HDesktopSearchApp {
                     row.set_selected(self.is_selected(i));
                     let dim = e.attrs & (ATTR_HIDDEN | ATTR_SYSTEM) != 0;
                     let name = v.name(hit.idx);
+                    let extra_info: Option<ExtraInfo> = if needs_extras {
+                        let path = fs_path(&v.full_path(hit.idx));
+                        self.extra_cache.request(&path, need_checksum);
+                        self.extra_cache.get(&path).cloned()
+                    } else {
+                        None
+                    };
 
                     for (position, kind) in columns.iter().enumerate() {
                         row.col(|ui| {
@@ -3879,6 +4720,40 @@ impl HDesktopSearchApp {
                                         egui::Label::new(kind_text(name, e.is_dir()))
                                             .selectable(false),
                                     );
+                                }
+                                ColumnKind::Accessed => {
+                                    ui.add(
+                                        egui::Label::new(time_or_dash(
+                                            e.atime,
+                                            self.tz_offset,
+                                            self.time_format,
+                                        ))
+                                        .selectable(false),
+                                    );
+                                }
+                                ColumnKind::Created => {
+                                    ui.add(
+                                        egui::Label::new(time_or_dash(
+                                            e.ctime,
+                                            self.tz_offset,
+                                            self.time_format,
+                                        ))
+                                        .selectable(false),
+                                    );
+                                }
+                                ColumnKind::Owner => {
+                                    extra_cell(ui, extra_info.as_ref(), |i| i.owner.as_deref())
+                                }
+                                ColumnKind::Tags => {
+                                    extra_cell(ui, extra_info.as_ref(), |i| i.tags.as_deref())
+                                }
+                                ColumnKind::Checksum => {
+                                    extra_cell(ui, extra_info.as_ref(), |i| i.checksum.as_deref())
+                                }
+                                ColumnKind::Permissions => {
+                                    extra_cell(ui, extra_info.as_ref(), |i| {
+                                        i.permissions.as_deref()
+                                    })
                                 }
                             }
                         });
@@ -4020,6 +4895,13 @@ impl HDesktopSearchApp {
                 Outcome::Applied(path) => {
                     let path = PathBuf::from(path);
                     if path.is_dir() {
+                        if !self.folder_rules.iter().any(|rule| rule.path == path) {
+                            self.folder_rules.push(FolderRule {
+                                path: path.clone(),
+                                action: FolderAction::Include,
+                                priority: false,
+                            });
+                        }
                         let mut folders = self.extra_folders.clone();
                         folders.push(path);
                         self.set_extra_folders(folders);
@@ -4068,6 +4950,123 @@ impl HDesktopSearchApp {
                 Outcome::Open => self.save_search = Some(dialog),
                 Outcome::Applied(name) => self.saved_search(&name),
                 Outcome::Cancelled => {}
+            }
+        }
+    }
+
+    /// The Thumbnail display type: a virtualised grid of cards with a large shell icon and name.
+    fn results_grid(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let modifiers = ui.input(|i| i.modifiers);
+        let card = egui::vec2(158.0, 132.0);
+        let spacing = 8.0;
+        let cols =
+            (((ui.available_width() + spacing) / (card.x + spacing)).floor() as usize).max(1);
+        let rows = self.hits.len().div_ceil(cols);
+        let mut clicked: Option<(usize, Modifiers)> = None;
+        let mut double_clicked: Option<usize> = None;
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .id_salt("results_thumbnails")
+            .show_rows(ui, card.y + spacing, rows, |ui, row_range| {
+                for row_index in row_range {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = spacing;
+                        for col in 0..cols {
+                            let i = row_index * cols + col;
+                            if i >= self.hits.len() {
+                                break;
+                            }
+                            let hit = self.hits[i];
+                            let v = self.shown.volume(hit.vol);
+                            let e = *v.entry(hit.idx);
+                            let name = v.name(hit.idx);
+                            let (rect, response) =
+                                ui.allocate_exact_size(card, egui::Sense::click());
+                            let selected = self.is_selected(i);
+                            if selected {
+                                ui.painter().rect_filled(rect, 4.0, theme::selection());
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    4.0,
+                                    Stroke::new(1.0, theme::accent()),
+                                    egui::StrokeKind::Inside,
+                                );
+                            } else if response.hovered() {
+                                ui.painter().rect_filled(rect, 4.0, theme::widget_hover());
+                            } else {
+                                ui.painter().rect_filled(rect, 4.0, theme::panel_2());
+                            }
+                            let icon_rect = egui::Rect::from_center_size(
+                                egui::pos2(rect.center().x, rect.top() + 38.0),
+                                egui::vec2(48.0, 48.0),
+                            );
+                            paint_shell_icon(
+                                ui,
+                                &mut self.shell_icons,
+                                icon_rect,
+                                name,
+                                e.is_dir(),
+                                theme::accent(),
+                            );
+                            ui.painter().text(
+                                egui::pos2(rect.center().x, icon_rect.bottom() + 8.0),
+                                egui::Align2::CENTER_TOP,
+                                elide_name(name, 21),
+                                egui::FontId::proportional(12.0),
+                                if e.attrs & (ATTR_HIDDEN | ATTR_SYSTEM) != 0 {
+                                    theme::muted()
+                                } else {
+                                    theme::text()
+                                },
+                            );
+                            let caption = if e.is_dir() {
+                                "File folder".to_string()
+                            } else {
+                                format!(
+                                    "{}  ·  {}",
+                                    kind_text(name, false),
+                                    size_text(e.size, self.auto_unit)
+                                )
+                            };
+                            ui.painter().text(
+                                egui::pos2(rect.center().x, rect.bottom() - 8.0),
+                                egui::Align2::CENTER_BOTTOM,
+                                elide_name(&caption, 24),
+                                egui::FontId::proportional(10.5),
+                                theme::muted(),
+                            );
+                            let response = response.on_hover_text(format!(
+                                "{}\n{}",
+                                name,
+                                v.parent_path(hit.idx)
+                            ));
+                            if response.clicked() {
+                                clicked = Some((i, modifiers));
+                            }
+                            if response.double_clicked() {
+                                double_clicked = Some(i);
+                            }
+                        }
+                    });
+                    ui.add_space(spacing);
+                }
+            });
+        if let Some((row, modifiers)) = clicked {
+            if modifiers.command {
+                self.toggle_row(row);
+            } else if modifiers.shift {
+                self.select_range(row);
+            } else {
+                self.request_select(row);
+            }
+            self.scroll_to_selected = false;
+        }
+        if let Some(row) = double_clicked {
+            if self.selected_row != Some(row) {
+                self.request_select(row);
+            }
+            if self.selected_row == Some(row) && self.selected_count > 0 {
+                self.run_action(RowAction::Open, ctx);
             }
         }
     }
@@ -4400,6 +5399,7 @@ impl HDesktopSearchApp {
         }
         ui.separator();
 
+        let mut page_request = None;
         if let Some(p) = self.preview.as_mut() {
             if p.editing {
                 egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
@@ -4415,10 +5415,14 @@ impl HDesktopSearchApp {
                     }
                 });
             } else {
-                show_content(ui, &mut p.content, &mut self.shell_icons);
+                page_request = show_content(ui, &mut p.content, &mut self.shell_icons);
             }
         } else if self.preview_request.is_some() {
             ui.weak("Loading preview…");
+        }
+
+        if let Some(page) = page_request {
+            self.request_preview_page(fs_path(&path), e.is_dir(), page);
         }
 
         if begin_edit {
@@ -4556,130 +5560,130 @@ impl HDesktopSearchApp {
     }
 
     fn settings_window(&mut self, ctx: &egui::Context) {
+        if !self.show_settings {
+            self.settings_shown = false;
+            return;
+        }
         let mut open = self.show_settings;
-        let mut changed_drives: Vec<(char, bool)> = Vec::new();
-        let mut clear_cache = false;
         let mut picked_theme = None;
-        let mut changed_exclusions = None;
-        let mut changed_extras = None;
+        let mut clear_cache = false;
+        let mut reindex_all = false;
+        let mut apply_rules = false;
         let (mut quick_toggled, mut hotkey_lost_focus) = (false, false);
-        egui::Window::new("Settings")
+        let mut page = self.settings_page;
+        egui::Window::new("Options")
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
-            .default_width(520.0)
+            .default_size([1040.0, 680.0])
+            .min_size([760.0, 500.0])
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("settings_scroll")
-                    .max_height(360.0)
-                    .show(ui, |ui| {
-                        ui.strong("Appearance");
-                ui.weak("Themes apply immediately and are remembered between sessions.");
-                egui::ScrollArea::vertical()
-                    .id_salt("theme_picker")
-                    .max_height(250.0)
-                    .show(ui, |ui| {
-                        if let Some(mode) = theme::picker(ui, self.theme) {
-                            picked_theme = Some(mode);
-                        }
-                    });
-                ui.add_space(10.0);
-
-                ui.strong("External editor");
-                ui.label("Command used by “External editor” and Ctrl+E. The file path is appended.");
-                ui.text_edit_singleline(&mut self.editor);
-                ui.add_space(10.0);
-
-                ui.strong("Drives");
-                for d in &self.drives {
-                    let mut on = !self.excluded.contains(&d.letter);
-                    let mut label = volume_name(d.letter);
-                    if !d.label.is_empty() {
-                        label.push_str(&format!("  {}", d.label));
-                    }
-                    if !d.filesystem.is_empty() {
-                        label.push_str(&format!("  ({})", d.filesystem));
-                    }
-                    if ui.checkbox(&mut on, label).changed() {
-                        changed_drives.push((d.letter, on));
-                    }
-                }
-                ui.add_space(10.0);
-
-                ui.strong("Additional folders");
-                ui.weak("One folder per line. Folders on a drive you already index, or inside one, are skipped.");
-                ui.add(
-                    egui::TextEdit::multiline(&mut self.extra_text)
-                        .desired_rows(3)
-                        .desired_width(f32::INFINITY),
-                );
-                if ui.button("Add folders to index").clicked() {
-                    changed_extras = Some(split_paths(&self.extra_text));
-                }
-                ui.add_space(10.0);
-
-                ui.strong("Excluded folders");
-                ui.weak("One folder per line. A folder and everything under it are not indexed.");
-                ui.add(
-                    egui::TextEdit::multiline(&mut self.excluded_text)
-                        .desired_rows(4)
-                        .desired_width(f32::INFINITY),
-                );
-                if ui.button("Apply exclusions").clicked() {
-                    changed_exclusions = Some(split_paths(&self.excluded_text));
-                }
-                if self.indexer.has_exclusions() {
-                    ui.weak("Fast NTFS indexing is disabled while folders are excluded.");
-                }
-                ui.add_space(10.0);
-
-                ui.strong("Index");
                 ui.horizontal(|ui| {
-                    ui.label("Re-index on startup when older than");
-                    ui.add(egui::DragValue::new(&mut self.max_age_minutes).range(0..=MAX_AGE_LIMIT_MINUTES).suffix(" min"));
+                    // The Options sidebar, like the reference's settings window.
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(200.0, ui.available_height().max(480.0)),
+                        Layout::top_down(Align::LEFT),
+                        |ui| {
+                            ui.horizontal(|ui| {
+                                app_mark(ui, &self.logo);
+                                ui.vertical(|ui| {
+                                    ui.label(RichText::new("H-DesktopSearch").strong());
+                                    ui.weak("Options");
+                                });
+                            });
+                            ui.add_space(4.0);
+                            ui.separator();
+                            ui.heading("Options");
+                            ui.add_space(4.0);
+                            for entry in SettingsPage::ALL {
+                                let selected = page == entry;
+                                let text = RichText::new(entry.label()).size(13.5);
+                                let response = ui
+                                    .add_sized(
+                                        [180.0, 28.0],
+                                        egui::Button::new(text)
+                                            .selected(selected)
+                                            .frame(selected)
+                                            .corner_radius(3),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if response.clicked() {
+                                    page = entry;
+                                }
+                            }
+                            ui.add_space(8.0);
+                            ui.separator();
+                            ui.weak("Connected sources");
+                            for label in [
+                                "Emails & Organizer",
+                                "Cloud Connections",
+                                "AI",
+                                "Online Help",
+                            ] {
+                                ui.add_enabled(
+                                    false,
+                                    egui::Button::new(RichText::new(label).size(12.5)).frame(false),
+                                );
+                            }
+                        },
+                    );
+                    ui.separator();
+                    ui.vertical(|ui| {
+                        ui.heading(page.label());
+                        ui.separator();
+                        egui::ScrollArea::vertical()
+                            .id_salt("settings_page_scroll")
+                            .auto_shrink(false)
+                            .show(ui, |ui| match page {
+                                SettingsPage::Files => {
+                                    self.settings_files_page(ui, &mut apply_rules);
+                                }
+                                SettingsPage::Browsers => self.settings_browsers_page(ui),
+                                SettingsPage::Indexing => {
+                                    self.settings_indexing_page(
+                                        ui,
+                                        &mut clear_cache,
+                                        &mut reindex_all,
+                                    );
+                                }
+                                SettingsPage::Advanced => {
+                                    self.settings_advanced_page(
+                                        ui,
+                                        &mut quick_toggled,
+                                        &mut hotkey_lost_focus,
+                                    );
+                                }
+                                SettingsPage::Appearance => {
+                                    if let Some(mode) = theme::picker(ui, self.theme) {
+                                        picked_theme = Some(mode);
+                                    }
+                                    ui.add_space(10.0);
+                                    ui.strong("External editor");
+                                    ui.label(
+                                        "Command used by \"External editor\" and Ctrl+E. The file \
+                                         path is appended.",
+                                    );
+                                    ui.text_edit_singleline(&mut self.editor);
+                                }
+                                SettingsPage::Search => {
+                                    self.settings_search_page(
+                                        ui,
+                                        &mut quick_toggled,
+                                        &mut hotkey_lost_focus,
+                                    );
+                                }
+                            });
+                    });
                 });
-                ui.weak(format!("Cache: {}", data_dir().join("index").display()));
-                if ui.button("Delete cached indexes").clicked() {
-                    clear_cache = true;
-                }
-                ui.add_space(10.0);
-
-                // The hotkey and tray icon exist on Windows only.
-                if cfg!(windows) {
-                    ui.strong("Quick search");
-                    quick_toggled = ui
-                        .checkbox(&mut self.quick_search, "Search from anywhere with a hotkey")
-                        .on_hover_text("Closing the window then keeps H-DesktopSearch running in the notification area; use Exit to quit.")
-                        .changed();
-                    ui.add_enabled_ui(self.quick_search, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label("Hotkey");
-                            let resp = ui.add(egui::TextEdit::singleline(&mut self.hotkey_text).desired_width(140.0));
-                            hotkey_lost_focus = resp.lost_focus();
-                        });
-                    });
-                    if let Some(err) = self.hotkey_text_error.as_ref().or(self.hotkey_error.as_ref()) {
-                        ui.colored_label(ui.visuals().error_fg_color, err);
-                    }
-                }
-                    });
             });
         self.show_settings = open;
+        self.settings_page = page;
         if let Some(mode) = picked_theme {
             self.choose_theme(ctx, mode);
         }
-        if let Some(folders) = changed_exclusions {
-            self.set_excluded_folders(folders);
-        }
-        if let Some(folders) = changed_extras {
-            self.set_extra_folders(folders);
-        }
         // However Settings closed (its button, Esc), the field went with it without losing focus.
         let settings_closed = std::mem::replace(&mut self.settings_shown, open) && !open;
-
         if quick_toggled {
-            // A half-typed hotkey gives way to the one that will actually be registered, so the
-            // field never shows something other than what is in effect.
             if let Ok(hotkey) = Hotkey::parse(&self.hotkey_text) {
                 self.hotkey = hotkey;
             }
@@ -4694,29 +5698,8 @@ impl HDesktopSearchApp {
         } else {
             self.apply_hotkey_text(hotkey_lost_focus, settings_closed);
         }
-
-        for (letter, on) in changed_drives {
-            if on {
-                self.excluded.remove(&letter);
-                if let Some(d) = self.drives.iter().find(|d| d.letter == letter).cloned() {
-                    self.indexer.start(vec![d], self.max_age(), false);
-                }
-                // The whole drive is indexed again, so extra roots inside it would duplicate it.
-                if self
-                    .extra_folders
-                    .iter()
-                    .any(|f| self.covered_drive(f).is_some())
-                {
-                    let folders = self.extra_folders.clone();
-                    self.set_extra_folders(folders);
-                }
-            } else {
-                self.excluded.insert(letter);
-                self.indexer.remove(letter);
-                self.index = self.index.without_volume(letter);
-                self.publish_index();
-                self.submit_search();
-            }
+        if apply_rules {
+            self.apply_folder_rules();
         }
         if clear_cache {
             match std::fs::remove_dir_all(data_dir().join("index")) {
@@ -4726,8 +5709,553 @@ impl HDesktopSearchApp {
                 Err(e) => self.set_status(format!("Could not delete cache: {e}")),
             }
         }
+        if reindex_all {
+            self.rescan();
+        }
     }
 
+    fn settings_files_page(&mut self, ui: &mut egui::Ui, apply_rules: &mut bool) {
+        ui.strong("Folders to index");
+        ui.weak(
+            "Automatic defaults: drives and your Desktop, Documents, Downloads, Music, \
+             Pictures and Videos are included; system folders are skipped.",
+        );
+        ui.add_space(4.0);
+        let mut selected = self.selected_folder_rule;
+        let mut changed = false;
+        let mut remove = None;
+        egui::Frame::new()
+            .stroke(Stroke::new(1.0, theme::border()))
+            .inner_margin(2)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("folder_rules_scroll")
+                    .max_height(360.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        egui::Grid::new("folder_rules_grid")
+                            .striped(true)
+                            .num_columns(4)
+                            .spacing([16.0, 4.0])
+                            .show(ui, |ui| {
+                                ui.strong("Path");
+                                ui.strong("Category");
+                                ui.strong("Index Action");
+                                ui.strong("Index in priority");
+                                ui.end_row();
+                                for (index, rule) in self.folder_rules.iter_mut().enumerate() {
+                                    let is_selected = selected == Some(index);
+                                    let path_text = rule.path.display().to_string();
+                                    let response = ui.add(
+                                        egui::Button::new(RichText::new(path_text).size(12.5))
+                                            .selected(is_selected)
+                                            .frame(is_selected)
+                                            .min_size(egui::vec2(300.0, 20.0)),
+                                    );
+                                    if response.clicked() {
+                                        selected = Some(index);
+                                    }
+                                    ui.horizontal(|ui| {
+                                        let (rect, _) = ui.allocate_exact_size(
+                                            egui::vec2(16.0, 16.0),
+                                            egui::Sense::hover(),
+                                        );
+                                        icons::paint_colorful(
+                                            ui.painter(),
+                                            rect,
+                                            if rule.action == FolderAction::Skip {
+                                                Icon::Folder
+                                            } else {
+                                                Icon::FolderFile
+                                            },
+                                        );
+                                        ui.label(
+                                            RichText::new(if rule.action == FolderAction::Skip {
+                                                "Skipped"
+                                            } else {
+                                                "Files"
+                                            })
+                                            .size(12.0),
+                                        );
+                                    });
+                                    let before = rule.action;
+                                    egui::ComboBox::from_id_salt(("folder_action", index))
+                                        .selected_text(rule.action.label())
+                                        .width(180.0)
+                                        .show_ui(ui, |ui| {
+                                            for choice in
+                                                [FolderAction::Include, FolderAction::Skip]
+                                            {
+                                                ui.selectable_value(
+                                                    &mut rule.action,
+                                                    choice,
+                                                    choice.label(),
+                                                );
+                                            }
+                                        });
+                                    if rule.action != before {
+                                        changed = true;
+                                    }
+                                    if ui
+                                        .checkbox(&mut rule.priority, "")
+                                        .on_hover_text("Prefer this folder's results")
+                                        .changed()
+                                    {
+                                        changed = true;
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                    });
+            });
+        self.selected_folder_rule = selected;
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if ui.button("Add").clicked() {
+                self.add_folder = Some(TextDialog::new(
+                    "Add folder to index",
+                    "Folder path (and everything inside it):",
+                    r"C:\Users\me\Documents\projects",
+                    "",
+                ));
+            }
+            let has_selection = selected.is_some();
+            if ui
+                .add_enabled(has_selection, egui::Button::new("Remove"))
+                .clicked()
+                && let Some(index) = selected
+                && index < self.folder_rules.len()
+            {
+                remove = Some(index);
+            }
+            if ui
+                .add_enabled(has_selection, egui::Button::new("Modify"))
+                .on_hover_text("Switch between Include and Skip for the selected folder")
+                .clicked()
+                && let Some(index) = selected
+                && let Some(rule) = self.folder_rules.get_mut(index)
+            {
+                rule.action = match rule.action {
+                    FolderAction::Include => FolderAction::Skip,
+                    FolderAction::Skip => FolderAction::Include,
+                };
+                changed = true;
+            }
+            if ui
+                .button("Reset defaults")
+                .on_hover_text("Restore the automatic folder list")
+                .clicked()
+            {
+                self.folder_rules = default_folder_rules(&self.drives);
+                self.selected_folder_rule = None;
+                changed = true;
+            }
+            if ui
+                .button("Apply folders")
+                .on_hover_text("Re-index using this folder table")
+                .clicked()
+            {
+                *apply_rules = true;
+            }
+        });
+        if let Some(index) = remove
+            && index < self.folder_rules.len()
+        {
+            self.folder_rules.remove(index);
+            self.selected_folder_rule = None;
+            changed = true;
+        }
+        if changed {
+            *apply_rules = true;
+        }
+        if self.indexer.has_exclusions()
+            || self
+                .folder_rules
+                .iter()
+                .any(|rule| rule.action == FolderAction::Skip)
+        {
+            ui.add_space(6.0);
+            ui.weak(
+                "Folders marked Skip all are left out of the index. Fast NTFS indexing is \
+                 disabled while any folder is skipped.",
+            );
+        }
+    }
+
+    fn settings_browsers_page(&mut self, ui: &mut egui::Ui) {
+        ui.weak(
+            "Include favorites and browsing history from installed browsers in search results.",
+        );
+        ui.add_space(8.0);
+        let mut flags = self.browser_flags;
+        let mut toggle = |ui: &mut egui::Ui, bit: u8, label: &str| -> bool {
+            let mut on = flags & bit != 0;
+            if ui.checkbox(&mut on, label).changed() {
+                if on {
+                    flags |= bit;
+                } else {
+                    flags &= !bit;
+                }
+                true
+            } else {
+                false
+            }
+        };
+        let rows = [
+            ("Google Chrome", 1u8 << 0, 1u8 << 1),
+            ("Microsoft Edge", 1u8 << 2, 1u8 << 3),
+            ("Mozilla Firefox", 1u8 << 4, 1u8 << 5),
+        ];
+        for (browser, favorites, history) in rows {
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    [150.0, 20.0],
+                    egui::Label::new(RichText::new(browser).strong()),
+                );
+                ui.vertical(|ui| {
+                    toggle(ui, favorites, "Index Favorites");
+                    toggle(ui, history, "Index History");
+                    ui.weak(
+                        "Install the browser integration extension to index favorites and history.",
+                    );
+                });
+            });
+            ui.separator();
+        }
+        self.browser_flags = flags;
+    }
+
+    fn settings_indexing_page(
+        &mut self,
+        ui: &mut egui::Ui,
+        clear_cache: &mut bool,
+        reindex_all: &mut bool,
+    ) {
+        ui.strong("Schedule");
+        ui.add_space(4.0);
+        egui::Frame::new()
+            .stroke(Stroke::new(1.0, theme::border()))
+            .inner_margin(2)
+            .show(ui, |ui| {
+                egui::Grid::new("index_schedule")
+                    .striped(true)
+                    .num_columns(2)
+                    .spacing([24.0, 5.0])
+                    .show(ui, |ui| {
+                        ui.strong("Category");
+                        ui.strong("Refresh interval");
+                        ui.end_row();
+                        ui.label("Files, Pictures, Music, Videos");
+                        ui.horizontal(|ui| {
+                            let before = self.schedule_days;
+                            ui.add(
+                                egui::DragValue::new(&mut self.schedule_days)
+                                    .range(1..=7)
+                                    .suffix(" days"),
+                            );
+                            if self.schedule_days != before {
+                                self.max_age_minutes =
+                                    (self.schedule_days * 24 * 60).min(MAX_AGE_LIMIT_MINUTES);
+                            }
+                        });
+                        ui.end_row();
+                        for category in [
+                            "Emails",
+                            "Organizer",
+                            "Contacts",
+                            "Microsoft Teams",
+                            "Favorites",
+                            "History",
+                        ] {
+                            ui.label(category);
+                            ui.label(if category == "Favorites" || category == "History" {
+                                "Every day"
+                            } else {
+                                "Every 2 days"
+                            });
+                            ui.end_row();
+                        }
+                    });
+            });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label("Perform daily indexing tasks at:");
+            ui.add(egui::TextEdit::singleline(&mut self.daily_index_time).desired_width(60.0));
+            ui.weak("(24 Hour Format)");
+        });
+        ui.add_space(12.0);
+        ui.strong("Index");
+        ui.horizontal(|ui| {
+            ui.label("Location:");
+            ui.monospace(data_dir().join("index").display().to_string());
+        });
+        ui.horizontal(|ui| {
+            if ui
+                .button("Open folder")
+                .on_hover_text("Show the index cache folder")
+                .clicked()
+            {
+                let folder = data_dir().join("index");
+                let _ = std::fs::create_dir_all(&folder);
+                let _ = crate::actions::open(&folder);
+            }
+            if ui
+                .button("Clear index and reindex all")
+                .on_hover_text("Delete cached indexes and scan every drive again")
+                .clicked()
+            {
+                *clear_cache = true;
+                *reindex_all = true;
+            }
+        });
+        ui.add_space(12.0);
+        ui.strong("Clouds");
+        ui.horizontal(|ui| {
+            ui.label("Maximum file size for content indexing");
+            ui.add(
+                egui::DragValue::new(&mut self.cloud_max_mb)
+                    .range(1..=4096)
+                    .suffix(" MB"),
+            );
+        });
+        ui.weak(
+            "* Files larger than this value are indexed as properties and are not downloaded from \
+             the cloud.",
+        );
+    }
+
+    fn settings_advanced_page(
+        &mut self,
+        ui: &mut egui::Ui,
+        quick_toggled: &mut bool,
+        hotkey_lost_focus: &mut bool,
+    ) {
+        ui.strong("File Types");
+        ui.add_space(4.0);
+        egui::Frame::new()
+            .stroke(Stroke::new(1.0, theme::border()))
+            .inner_margin(2)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("advanced_types_scroll")
+                    .max_height(220.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        egui::Grid::new("advanced_types_grid")
+                            .striped(true)
+                            .num_columns(4)
+                            .spacing([18.0, 3.0])
+                            .show(ui, |ui| {
+                                ui.strong("File Type");
+                                ui.strong("Category");
+                                ui.strong("Index Action");
+                                ui.strong("Required Extension");
+                                ui.end_row();
+                                for (group, extensions) in dialogs::TYPE_GROUPS {
+                                    for extension in *extensions {
+                                        ui.monospace(format!(".{extension}"));
+                                        ui.label(*group);
+                                        ui.label(match *group {
+                                            "Documents" | "Code" => "Document content",
+                                            _ => "Properties only",
+                                        });
+                                        ui.monospace(*extension);
+                                        ui.end_row();
+                                    }
+                                }
+                            });
+                    });
+            });
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            if ui.button("Reset file types").clicked() {
+                self.type_filters.clear();
+                self.submit_search();
+                self.set_status("File-type filter cleared");
+            }
+            if ui
+                .button("Choose file types…")
+                .on_hover_text("Pick which extensions the results keep")
+                .clicked()
+            {
+                self.file_types = Some(FileTypesDialog::new(&self.type_filters));
+            }
+        });
+        ui.add_space(10.0);
+        ui.separator();
+        ui.strong("Others");
+        ui.add_space(4.0);
+        let mut flags = self.advanced_flags;
+        let mut start_with_windows = flags & (1 << 0) != 0;
+        if ui
+            .checkbox(
+                &mut start_with_windows,
+                "Starts application when Windows starts",
+            )
+            .changed()
+        {
+            match set_start_with_windows(start_with_windows) {
+                Ok(()) => {
+                    if start_with_windows {
+                        flags |= 1 << 0;
+                    } else {
+                        flags &= !(1 << 0);
+                    }
+                }
+                Err(error) => self.set_status(format!("Startup setting failed: {error}")),
+            }
+        }
+        if cfg!(windows) {
+            *quick_toggled = ui
+                .checkbox(
+                    &mut self.quick_search,
+                    "Enable keyboard shortcut (press hotkey from anywhere)",
+                )
+                .on_hover_text(
+                    "Closing the window then keeps H-DesktopSearch running in the notification \
+                     area; use Exit to quit.",
+                )
+                .changed();
+            ui.add_enabled_ui(self.quick_search, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Hotkey");
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut self.hotkey_text).desired_width(140.0),
+                    );
+                    *hotkey_lost_focus = response.lost_focus();
+                });
+            });
+            if let Some(err) = self
+                .hotkey_text_error
+                .as_ref()
+                .or(self.hotkey_error.as_ref())
+            {
+                ui.colored_label(ui.visuals().error_fg_color, err);
+            }
+        }
+        let mut history = flags & (1 << 1) != 0;
+        if ui
+            .checkbox(&mut history, "Save search terms history")
+            .changed()
+        {
+            if history {
+                flags |= 1 << 1;
+            } else {
+                flags &= !(1 << 1);
+            }
+        }
+        let mut as_you_type = flags & (1 << 2) != 0;
+        if ui
+            .checkbox(&mut as_you_type, "Search as you type")
+            .changed()
+        {
+            if as_you_type {
+                flags |= 1 << 2;
+            } else {
+                flags &= !(1 << 2);
+            }
+        }
+        self.advanced_flags = flags;
+        ui.horizontal(|ui| {
+            ui.label("Language:");
+            egui::ComboBox::from_id_salt("settings_language")
+                .selected_text("English")
+                .show_ui(ui, |ui| {
+                    let _ = ui.selectable_label(true, "English");
+                });
+        });
+        ui.add_space(10.0);
+        ui.separator();
+        ui.strong("Categories to display");
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            for tab in CategoryTab::ALL.into_iter().skip(1) {
+                let bit = tab.display_bit();
+                let mut on = self.categories_to_display & bit != 0;
+                if ui.checkbox(&mut on, tab.label()).changed() {
+                    if on {
+                        self.categories_to_display |= bit;
+                    } else {
+                        self.categories_to_display &= !bit;
+                    }
+                    if self.categories_to_display == 0 {
+                        self.categories_to_display = bit;
+                    }
+                }
+            }
+        });
+        ui.weak("* Indexed documents will be deleted from the index for disabled categories.");
+    }
+
+    fn settings_search_page(
+        &mut self,
+        ui: &mut egui::Ui,
+        quick_toggled: &mut bool,
+        hotkey_lost_focus: &mut bool,
+    ) {
+        if cfg!(windows) {
+            ui.strong("Quick search");
+            *quick_toggled = ui
+                .checkbox(&mut self.quick_search, "Search from anywhere with a hotkey")
+                .on_hover_text(
+                    "Closing the window then keeps H-DesktopSearch running in the notification \
+                     area; use Exit to quit.",
+                )
+                .changed();
+            ui.add_enabled_ui(self.quick_search, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Hotkey");
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut self.hotkey_text).desired_width(140.0),
+                    );
+                    *hotkey_lost_focus = response.lost_focus();
+                });
+            });
+            if let Some(err) = self
+                .hotkey_text_error
+                .as_ref()
+                .or(self.hotkey_error.as_ref())
+            {
+                ui.colored_label(ui.visuals().error_fg_color, err);
+            }
+            ui.add_space(10.0);
+        }
+        ui.strong("Content search");
+        ui.weak("Limits for the Search for file content box.");
+        ui.horizontal(|ui| {
+            let mut max_mb = (self.content_options.max_file_bytes / (1024 * 1024)).max(1);
+            if ui
+                .add(
+                    egui::DragValue::new(&mut max_mb)
+                        .range(1..=64)
+                        .suffix(" MB"),
+                )
+                .changed()
+            {
+                self.content_options.max_file_bytes = max_mb * 1024 * 1024;
+            }
+            ui.label("maximum file size");
+        });
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::DragValue::new(&mut self.content_options.max_matches)
+                    .range(1..=50)
+                    .prefix("up to ")
+                    .suffix(" matches per file"),
+            );
+        });
+        ui.add_space(10.0);
+        ui.strong("Index cache");
+        ui.horizontal(|ui| {
+            ui.label("Re-index on startup when older than");
+            ui.add(
+                egui::DragValue::new(&mut self.max_age_minutes)
+                    .range(0..=MAX_AGE_LIMIT_MINUTES)
+                    .suffix(" min"),
+            );
+        });
+        ui.weak(format!("Cache: {}", data_dir().join("index").display()));
+    }
     fn help_window(&mut self, ctx: &egui::Context) {
         let mut open = self.show_help;
         egui::Window::new("Search syntax & shortcuts")
@@ -4986,9 +6514,15 @@ fn sort_label(key: SortKey) -> &'static str {
         SortKey::Path => "Folder path",
         SortKey::Size => "Size",
         SortKey::Modified => "Last modified",
-        SortKey::Extension => "Extension",
+        SortKey::Extension => "File extension",
         SortKey::Attributes => "Attributes",
         SortKey::Kind => "Type",
+        SortKey::Owner => "Owner",
+        SortKey::Accessed => "Last accessed",
+        SortKey::Created => "Creation date",
+        SortKey::Tags => "Tags",
+        SortKey::Checksum => "MD5 checksum",
+        SortKey::Permissions => "Permissions",
     }
 }
 
@@ -5062,6 +6596,32 @@ fn size_text(bytes: u64, automatic: bool) -> String {
 }
 
 /// A date for the results table in the format chosen in the View tab.
+/// Shows an extra-column value, "…" while the background worker has not answered yet and "—"
+/// when the file has no value for that column.
+fn extra_cell(
+    ui: &mut egui::Ui,
+    info: Option<&ExtraInfo>,
+    pick: impl FnOnce(&ExtraInfo) -> Option<&str>,
+) {
+    let text = match info {
+        None => "…".to_string(),
+        Some(info) => pick(info).unwrap_or("—").to_string(),
+    };
+    let response = ui.add(egui::Label::new(text.clone()).truncate().selectable(false));
+    if text.len() > 14 {
+        response.on_hover_text(text);
+    }
+}
+
+/// A timestamp column shows "—" when the index has no time for it.
+fn time_or_dash(ft: i64, offset: i64, format: TimeFormat) -> String {
+    if ft <= 0 {
+        "—".to_string()
+    } else {
+        time_text(ft, offset, format)
+    }
+}
+
 fn time_text(ft: i64, offset: i64, format: TimeFormat) -> String {
     match format {
         TimeFormat::DateTime => format_filetime(ft, offset),
@@ -5162,6 +6722,338 @@ fn move_column(order: &mut Vec<ColumnKind>, from: ColumnKind, to: ColumnKind) {
     order.insert(to_at.min(order.len()), moved);
 }
 
+/// The default folder table: drives and the standard user folders are indexed, the usual
+/// system folders are skipped.
+fn default_folder_rules(drives: &[Drive]) -> Vec<FolderRule> {
+    let mut rules: Vec<FolderRule> = Vec::new();
+    let mut push_rule = |path: PathBuf, action: FolderAction| {
+        if !rules.iter().any(|rule| rule.path == path) {
+            rules.push(FolderRule {
+                path,
+                action,
+                priority: false,
+            });
+        }
+    };
+    for drive in drives.iter().filter(|drive| !drive.is_extra()) {
+        push_rule(
+            PathBuf::from(format!("{}:\\", drive.letter)),
+            FolderAction::Include,
+        );
+    }
+    if let Some(profile) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        let profile = PathBuf::from(profile);
+        for name in [
+            "Desktop",
+            "Documents",
+            "Downloads",
+            "Music",
+            "Pictures",
+            "Videos",
+        ] {
+            let path = profile.join(name);
+            if path.is_dir() {
+                push_rule(path, FolderAction::Include);
+            }
+        }
+    }
+    for drive in drives.iter().filter(|drive| !drive.is_extra()) {
+        let root = format!("{}:\\", drive.letter);
+        for name in [
+            "Config.Msi",
+            "Program Files",
+            "Program Files (x86)",
+            "ProgramData",
+            "Windows",
+            "Windows.old",
+        ] {
+            let path = PathBuf::from(format!("{root}{name}"));
+            if path.is_dir() {
+                push_rule(path, FolderAction::Skip);
+            }
+        }
+    }
+    rules
+}
+
+fn encode_folder_rules(rules: &[FolderRule]) -> String {
+    rules
+        .iter()
+        .map(|rule| {
+            let action = match rule.action {
+                FolderAction::Include => "include",
+                FolderAction::Skip => "skip",
+            };
+            format!(
+                "{action}\t{}\t{}",
+                if rule.priority { "1" } else { "0" },
+                rule.path.to_string_lossy().replace(['\t', '\n', '\r'], " ")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn decode_folder_rules(text: &str) -> Vec<FolderRule> {
+    let mut rules = Vec::new();
+    for line in text.lines() {
+        let mut parts = line.splitn(3, '\t');
+        let Some(action) = parts.next() else { continue };
+        let Some(priority) = parts.next() else {
+            continue;
+        };
+        let Some(path) = parts.next() else { continue };
+        if path.is_empty() {
+            continue;
+        }
+        let action = match action {
+            "skip" => FolderAction::Skip,
+            _ => FolderAction::Include,
+        };
+        rules.push(FolderRule {
+            path: PathBuf::from(path),
+            action,
+            priority: priority == "1",
+        });
+    }
+    rules
+}
+
+fn browser_flag_bit(byte: u8) -> u8 {
+    match byte {
+        b'a' => 1 << 0, // Chrome favorites
+        b'b' => 1 << 1, // Chrome history
+        b'c' => 1 << 2, // Edge favorites
+        b'd' => 1 << 3, // Edge history
+        b'e' => 1 << 4, // Firefox favorites
+        b'f' => 1 << 5, // Firefox history
+        _ => 0,
+    }
+}
+
+fn encode_browser_flags(bits: u8) -> String {
+    const CHARS: [(u8, char); 6] = [
+        (1 << 0, 'a'),
+        (1 << 1, 'b'),
+        (1 << 2, 'c'),
+        (1 << 3, 'd'),
+        (1 << 4, 'e'),
+        (1 << 5, 'f'),
+    ];
+    CHARS
+        .iter()
+        .filter(|(bit, _)| bits & bit != 0)
+        .map(|(_, ch)| *ch)
+        .collect()
+}
+
+fn advanced_flag_bit(byte: u8) -> u8 {
+    match byte {
+        b'w' => 1 << 0, // start with Windows
+        b'h' => 1 << 1, // save search history
+        b's' => 1 << 2, // search as you type
+        _ => 0,
+    }
+}
+
+fn encode_advanced_flags(bits: u8) -> String {
+    const CHARS: [(u8, char); 3] = [(1 << 0, 'w'), (1 << 1, 'h'), (1 << 2, 's')];
+    CHARS
+        .iter()
+        .filter(|(bit, _)| bits & bit != 0)
+        .map(|(_, ch)| *ch)
+        .collect()
+}
+
+/// Adds or removes H-DesktopSearch from the current user's Windows startup entries.
+fn set_start_with_windows(enable: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Registry::{
+            HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW, RegOpenKeyExW,
+            RegSetValueExW,
+        };
+        let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain(Some(0)).collect() };
+        let subkey = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+        let value = wide("H-DesktopSearch");
+        let mut key = std::ptr::null_mut();
+        // SAFETY: `subkey` is null-terminated and `key` is writable.
+        let opened = unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                0,
+                KEY_SET_VALUE,
+                &mut key,
+            )
+        };
+        if opened != 0 {
+            return Err(format!("cannot open the startup registry key ({opened})"));
+        }
+        let result = if enable {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let command = format!("\"{}\"", exe.display());
+            let bytes = wide(&command);
+            // SAFETY: `key` is open for writing and the value buffer outlives the call.
+            unsafe {
+                RegSetValueExW(
+                    key,
+                    value.as_ptr(),
+                    0,
+                    REG_SZ,
+                    bytes.as_ptr().cast(),
+                    (bytes.len() * 2) as u32,
+                )
+            }
+        } else {
+            // SAFETY: `key` is open for writing and `value` is null-terminated.
+            unsafe { RegDeleteValueW(key, value.as_ptr()) }
+        };
+        // SAFETY: `key` came from RegOpenKeyExW and is closed once.
+        unsafe { RegCloseKey(key) };
+        if result == 0 || result == 2 {
+            Ok(())
+        } else {
+            Err(format!("startup registry update failed ({result})"))
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enable;
+        Err("starting with the system is only supported on Windows".into())
+    }
+}
+
+/// The drive-root letter of a path like `C:\`, not of an ordinary folder.
+fn drive_root_letter(path: &Path) -> Option<char> {
+    let text = path.to_string_lossy();
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() == 3
+        && chars[0].is_ascii_alphabetic()
+        && chars[1] == ':'
+        && std::path::is_separator(chars[2])
+    {
+        Some(chars[0].to_ascii_uppercase())
+    } else {
+        None
+    }
+}
+
+/// Reads the displayed results into the category tab counts.
+fn category_counts(index: &Index, hits: &[Hit]) -> [usize; 9] {
+    let mut counts = [0usize; 9];
+    let in_group = |ext: &str, group: &str| match group {
+        "pictures" => matches!(
+            ext,
+            "png"
+                | "jpg"
+                | "jpeg"
+                | "gif"
+                | "bmp"
+                | "webp"
+                | "ico"
+                | "svg"
+                | "tif"
+                | "tiff"
+                | "heic"
+        ),
+        "music" => matches!(
+            ext,
+            "mp3" | "wav" | "flac" | "aac" | "ogg" | "wma" | "m4a" | "opus" | "mid" | "midi"
+        ),
+        "videos" => matches!(
+            ext,
+            "mp4" | "mkv" | "avi" | "mov" | "wmv" | "webm" | "flv" | "mpg" | "mpeg" | "m4v"
+        ),
+        "documents" => matches!(
+            ext,
+            "pdf"
+                | "doc"
+                | "docx"
+                | "odt"
+                | "rtf"
+                | "txt"
+                | "md"
+                | "xls"
+                | "xlsx"
+                | "ods"
+                | "csv"
+                | "tsv"
+                | "ppt"
+                | "pptx"
+                | "odp"
+        ),
+        "archives" => matches!(
+            ext,
+            "zip" | "7z" | "rar" | "tar" | "gz" | "bz2" | "xz" | "iso" | "cab"
+        ),
+        "code" => matches!(
+            ext,
+            "rs" | "c"
+                | "h"
+                | "cpp"
+                | "hpp"
+                | "cs"
+                | "java"
+                | "js"
+                | "ts"
+                | "tsx"
+                | "jsx"
+                | "py"
+                | "go"
+                | "rb"
+                | "php"
+                | "swift"
+                | "kt"
+                | "kts"
+                | "html"
+                | "css"
+                | "scss"
+                | "json"
+                | "xml"
+                | "yml"
+                | "yaml"
+                | "toml"
+                | "sql"
+                | "sh"
+                | "bat"
+                | "cmd"
+                | "ps1"
+                | "lua"
+                | "pl"
+        ),
+        _ => false,
+    };
+    for hit in hits {
+        let v = index.volume(hit.vol);
+        let e = v.entry(hit.idx);
+        counts[0] += 1;
+        if e.is_dir() {
+            counts[2] += 1;
+            continue;
+        }
+        counts[1] += 1;
+        let name = v.lower_name(hit.idx);
+        let ext = name
+            .rsplit_once('.')
+            .filter(|(stem, ext)| !stem.is_empty() && !ext.is_empty())
+            .map_or("", |(_, ext)| ext);
+        for (slot, group) in [
+            (3, "pictures"),
+            (4, "music"),
+            (5, "videos"),
+            (6, "documents"),
+            (7, "archives"),
+            (8, "code"),
+        ] {
+            if in_group(ext, group) {
+                counts[slot] += 1;
+            }
+        }
+    }
+    counts
+}
+
 /// The index of the column that absorbs the table's free width.
 ///
 /// The folder path flexes first: names keep a readable width of their own, and the fixed columns
@@ -5230,6 +7122,17 @@ fn column_widths(columns: &[ColumnKind], available: f32) -> Vec<f32> {
         }
     }
     widths
+}
+
+/// A short name for a thumbnail card, with an ellipsis when it does not fit.
+fn elide_name(name: &str, limit: usize) -> String {
+    if name.chars().count() <= limit {
+        name.to_string()
+    } else {
+        let mut out: String = name.chars().take(limit.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
 }
 
 fn kind_text(name: &str, is_dir: bool) -> String {
@@ -5338,7 +7241,12 @@ fn kind_icon(kind: &str) -> Icon {
     }
 }
 
-fn show_content(ui: &mut egui::Ui, content: &mut Content, shell_icons: &mut ShellIcons) {
+fn show_content(
+    ui: &mut egui::Ui,
+    content: &mut Content,
+    shell_icons: &mut ShellIcons,
+) -> Option<usize> {
+    let mut page_request = None;
     // Uploaded once; the texture is freed when the preview is replaced.
     match content {
         Content::Image(image) => upload_preview(ui.ctx(), image),
@@ -5375,10 +7283,40 @@ fn show_content(ui: &mut egui::Ui, content: &mut Content, shell_icons: &mut Shel
                 });
             }
         }
-        Content::PdfPage { pages, image } => {
+        Content::PdfPage {
+            kind,
+            pages,
+            page,
+            image,
+        } => {
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(*page > 0, egui::Button::new("Previous"))
+                    .on_hover_text("Previous page")
+                    .clicked()
+                {
+                    page_request = Some(page.saturating_sub(1));
+                }
+                ui.label(
+                    RichText::new(format!(
+                        "Page {} of {}",
+                        group_digits(*page + 1),
+                        group_digits(*pages)
+                    ))
+                    .strong(),
+                );
+                if ui
+                    .add_enabled(*page + 1 < *pages, egui::Button::new("Next"))
+                    .on_hover_text("Next page")
+                    .clicked()
+                {
+                    page_request = Some(*page + 1);
+                }
+            });
+            ui.add_space(4.0);
             if let Some(texture) = &image.texture {
                 let avail = ui.available_size();
-                let max = egui::vec2((avail.x - 28.0).max(120.0), (avail.y - 64.0).max(120.0));
+                let max = egui::vec2((avail.x - 28.0).max(120.0), (avail.y - 72.0).max(120.0));
                 egui::ScrollArea::both()
                     .auto_shrink(false)
                     .id_salt("preview_pdf")
@@ -5405,7 +7343,9 @@ fn show_content(ui: &mut egui::Ui, content: &mut Content, shell_icons: &mut Shel
                             ui.add_space(6.0);
                             ui.label(
                                 RichText::new(format!(
-                                    "PDF document  ·  page 1 of {}",
+                                    "{}  ·  page {} of {}",
+                                    kind,
+                                    group_digits(*page + 1),
                                     group_digits(*pages)
                                 ))
                                 .small()
@@ -5481,7 +7421,10 @@ fn show_content(ui: &mut egui::Ui, content: &mut Content, shell_icons: &mut Shel
                         .show(ui, |ui| {
                             ui.add(
                                 egui::Image::new(texture)
-                                    .max_size(egui::vec2(240.0, 240.0))
+                                    .max_size(egui::vec2(
+                                        (ui.available_width() - 16.0).max(120.0),
+                                        260.0,
+                                    ))
                                     .maintain_aspect_ratio(true)
                                     .corner_radius(2),
                             );
@@ -5581,6 +7524,7 @@ fn show_content(ui: &mut egui::Ui, content: &mut Content, shell_icons: &mut Shel
             ui.weak(msg);
         }
     }
+    page_request
 }
 
 fn app_mark(ui: &mut egui::Ui, logo: &egui::TextureHandle) {
@@ -5701,6 +7645,12 @@ fn encode_sort(s: Sort) -> String {
         SortKey::Extension => "extension",
         SortKey::Attributes => "attributes",
         SortKey::Kind => "type",
+        SortKey::Owner => "owner",
+        SortKey::Accessed => "accessed",
+        SortKey::Created => "created",
+        SortKey::Tags => "tags",
+        SortKey::Checksum => "checksum",
+        SortKey::Permissions => "permissions",
     };
     format!("{key}:{}", if s.descending { "desc" } else { "asc" })
 }
@@ -5714,6 +7664,12 @@ fn decode_sort(s: &str) -> Sort {
         "extension" => SortKey::Extension,
         "attributes" => SortKey::Attributes,
         "type" => SortKey::Kind,
+        "owner" => SortKey::Owner,
+        "accessed" => SortKey::Accessed,
+        "created" => SortKey::Created,
+        "tags" => SortKey::Tags,
+        "checksum" => SortKey::Checksum,
+        "permissions" => SortKey::Permissions,
         _ => SortKey::Name,
     };
     Sort {
@@ -5742,6 +7698,7 @@ impl eframe::App for HDesktopSearchApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.extra_cache.poll();
 
         if self.background.is_some() {
             quick_bar::register(&ctx, &self.quick_bar);
@@ -5771,6 +7728,18 @@ impl eframe::App for HDesktopSearchApp {
                     .inner_margin(egui::Margin::symmetric(10, 3)),
             )
             .show(ui, |ui| self.status_bar(ui, &ctx));
+        if self.show_refine {
+            egui::Panel::left("refine")
+                .resizable(true)
+                .default_size(230.0)
+                .size_range(170.0..=340.0)
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::panel())
+                        .inner_margin(egui::Margin::symmetric(10, 8)),
+                )
+                .show(ui, |ui| self.refine_panel(ui));
+        }
         if self.show_preview {
             // The results pane always keeps its share of the window: the preview can grow, but
             // never far enough to hide the list it is previewing.
@@ -5839,6 +7808,20 @@ impl eframe::App for HDesktopSearchApp {
         storage.set_string(KEY_OPTIONS, flags);
         storage.set_string(KEY_SORT, encode_sort(self.sort));
         storage.set_string(KEY_THEME, self.theme.key().into());
+        storage.set_string(KEY_SETTINGS_PAGE, self.settings_page.key().into());
+        storage.set_string(KEY_FOLDER_RULES, encode_folder_rules(&self.folder_rules));
+        storage.set_string(KEY_BROWSER_FLAGS, encode_browser_flags(self.browser_flags));
+        storage.set_string(KEY_SCHEDULE_DAYS, self.schedule_days.to_string());
+        storage.set_string(KEY_DAILY_TIME, self.daily_index_time.clone());
+        storage.set_string(KEY_CLOUD_MAX_MB, self.cloud_max_mb.to_string());
+        storage.set_string(
+            KEY_ADVANCED_FLAGS,
+            encode_advanced_flags(self.advanced_flags),
+        );
+        storage.set_string(KEY_CATEGORIES, self.categories_to_display.to_string());
+        storage.set_string(KEY_VIEW_MODE, self.view_mode.key().into());
+        storage.set_string(KEY_RECENT_SEARCHES, self.recent_searches.join("\n"));
+        storage.set_string(KEY_REFINE, if self.show_refine { "1" } else { "0" }.into());
         storage.set_string(KEY_EXCLUDED_FOLDERS, join_paths(&self.excluded_folders));
         storage.set_string(KEY_EXTRA_FOLDERS, join_paths(&self.extra_folders));
         storage.set_string(
@@ -6272,7 +8255,7 @@ mod tests {
                 ColumnKind::Folder,
                 ColumnKind::Size,
                 ColumnKind::Name,
-                ColumnKind::Modified
+                ColumnKind::Attributes
             ]
         );
         let mut order = all.clone();
@@ -6288,9 +8271,15 @@ mod tests {
                 ColumnKind::Modified,
                 ColumnKind::Folder,
                 ColumnKind::Size,
-                ColumnKind::Extension,
                 ColumnKind::Attributes,
-                ColumnKind::Kind
+                ColumnKind::Extension,
+                ColumnKind::Owner,
+                ColumnKind::Accessed,
+                ColumnKind::Created,
+                ColumnKind::Kind,
+                ColumnKind::Tags,
+                ColumnKind::Checksum,
+                ColumnKind::Permissions
             ]
         );
 
@@ -6316,9 +8305,11 @@ mod tests {
                 key
             );
         }
-        assert_eq!(sort_label(SortKey::Extension), "Extension");
+        assert_eq!(sort_label(SortKey::Extension), "File extension");
         assert_eq!(sort_label(SortKey::Attributes), "Attributes");
         assert_eq!(sort_label(SortKey::Kind), "Type");
+        assert_eq!(sort_label(SortKey::Accessed), "Last accessed");
+        assert_eq!(sort_label(SortKey::Checksum), "MD5 checksum");
     }
 
     #[test]

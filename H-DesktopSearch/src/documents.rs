@@ -18,11 +18,11 @@ const PDF_PAGE_WIDTH: f32 = 900.0;
 /// Height cap for very tall pages; the preview pane is never that tall.
 const PDF_PAGE_MAX_HEIGHT: f32 = 1400.0;
 
-/// Renders the first page of a PDF as a page image.
+/// Renders page `page` (0-based) of a PDF as an image.
 ///
 /// Returns `(width, height, rgba, page_count)`. `pdf-render` is a pure-Rust rasterizer, so the
 /// preview does not depend on a PDF viewer, a shell extension or a browser being installed.
-pub fn pdf_page(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>, usize)> {
+pub fn pdf_page(bytes: &[u8], page: usize) -> Option<(usize, usize, Vec<u8>, usize)> {
     use pdf_interpret::InterpreterSettings;
     use pdf_interpret::pdf_syntax::Pdf;
     use pdf_render::{RenderSettings, render};
@@ -30,8 +30,8 @@ pub fn pdf_page(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>, usize)> {
 
     let pdf = Pdf::new(bytes.to_vec()).ok()?;
     let pages = pdf.pages();
-    let page = pages.iter().next()?;
-    let (width, height) = page.render_dimensions();
+    let target = pages.get(page)?;
+    let (width, height) = target.render_dimensions();
     if !(width.is_finite() && height.is_finite()) || width <= 0.0 || height <= 0.0 {
         return None;
     }
@@ -44,7 +44,7 @@ pub fn pdf_page(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>, usize)> {
         bg_color: WHITE,
         ..Default::default()
     };
-    let pixmap = render(page, &InterpreterSettings::default(), &settings);
+    let pixmap = render(target, &InterpreterSettings::default(), &settings);
     let (pixel_width, pixel_height) = (pixmap.width() as usize, pixmap.height() as usize);
     if pixel_width == 0 || pixel_height == 0 {
         return None;
@@ -55,6 +55,22 @@ pub fn pdf_page(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>, usize)> {
         pixmap.data_as_u8_slice().to_vec(),
         pages.len(),
     ))
+}
+
+/// Converts a `.docx` document to PDF bytes with `docxide-pdf`, so its pages can be rendered like
+/// a PDF's instead of showing only the extracted text.
+pub fn docx_pdf(bytes: &[u8]) -> Option<Vec<u8>> {
+    let options = docxide_pdf::ConvertOptions::new();
+    docxide_pdf::convert(bytes, &options)
+        .ok()
+        .map(|out| out.pdf)
+}
+
+/// Renders page `page` (0-based) of a `.docx` document as an image, or `None` when conversion or
+/// rendering fails.
+pub fn docx_page(bytes: &[u8], page: usize) -> Option<(usize, usize, Vec<u8>, usize)> {
+    let pdf = docx_pdf(bytes)?;
+    pdf_page(&pdf, page)
 }
 
 /// Extracts the text layer of a PDF.
@@ -538,7 +554,7 @@ mod tests {
     #[test]
     fn the_first_pdf_page_renders_to_rgba() {
         let pdf = one_page_pdf("Rendered page");
-        let (width, height, rgba, pages) = pdf_page(&pdf).expect("a rendered page");
+        let (width, height, rgba, pages) = pdf_page(&pdf, 0).expect("a rendered page");
         assert!(width > 100 && height > 100, "{width}x{height}");
         assert_eq!(rgba.len(), width * height * 4);
         assert_eq!(pages, 1);
@@ -548,6 +564,24 @@ mod tests {
                 .iter()
                 .any(|p| p[0] < 240 || p[1] < 240 || p[2] < 240),
             "the page has drawn content"
+        );
+        assert!(pdf_page(&pdf, 1).is_none(), "a missing page is declined");
+    }
+
+    #[test]
+    fn docx_documents_convert_and_render_a_page() {
+        let xml = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Rendered Word page</w:t></w:r></w:p></w:body></w:document>"#;
+        let docx = zip_doc("word/document.xml", xml);
+        let (width, height, rgba, pages) = docx_page(&docx, 0).expect("a rendered Word page");
+        assert!(width > 100 && height > 100, "{width}x{height}");
+        assert_eq!(rgba.len(), width * height * 4);
+        assert!(pages >= 1);
+        assert!(
+            rgba.as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[0] < 240 || p[1] < 240 || p[2] < 240),
+            "the Word page has drawn content"
         );
     }
 

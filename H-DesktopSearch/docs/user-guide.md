@@ -63,21 +63,28 @@ Below the ribbon:
 - **Search in** — the search always covers every indexed drive and folder; **Add search path**
   indexes another folder (the same list as Settings' additional folders).
 - **Results** — Name, Folder Path, Size and Last Modified by default; **View → Visible columns**
-  adds Extension, Attributes and Type. Every header is clickable: click it to sort, click again to
-  reverse; drag one header onto another to rearrange the columns, and **View → Visible columns →
-  Reset columns** restores the defaults. The arranged order is remembered between sessions.
-  Folder sizes are the total size of everything inside them. Hidden and system items are shown
-  dimmed. Rows carry Explorer's own icon for each file type (a PDF looks like a PDF, an executable
-  like an executable). `Ctrl+click` adds or removes a row, `Shift+click` selects a range, and
-  `Ctrl+A` selects everything.
+  groups the available columns into **Common** (Name, Folder Path, Size, Attributes, File
+  Extension, Owner), **Date and Time** (Last Modified, Last Accessed, Creation Date) and
+  **Others** (Type, Tags, MD5 Checksum, Permissions). Every header is clickable: click it to sort,
+  click again to reverse; drag one header onto another to rearrange the columns, and **View →
+  Visible columns → Reset columns** restores the defaults. The **View** drop-down above the
+  results switches between **Standard**, **Detailed** and **Thumbnail** (card grid). Under the
+  search boxes, the category tabs filter the results (All, Files, Folders, Pictures, Music, Videos,
+  Documents, Archives, Code); **Refine** opens a collapsible left pane with Date, Creation Date,
+  Keywords and Filename filters plus **Add a refinement**. The arranged order is remembered
+  between sessions. Folder sizes are the total size of everything inside them. Hidden and system
+  items are shown dimmed. Rows carry Explorer's own icon for each file type (a PDF looks like a
+  PDF, an executable like an executable). `Ctrl+click` adds or removes a row, `Shift+click` selects
+  a range, and `Ctrl+A` selects everything.
 - **Right pane** (F2) — two tabs. **Preview** shows the selected item: text files with an editor;
-  images; folders; PDFs as their first rendered page (with the page count); Word/ODF/spreadsheet/
-  presentation documents as extracted text; videos and other shell-known formats as Explorer's
-  thumbnail; and audio files with their title, artist, album, stream details and cover art.
-  Formats with no preview show a card naming the file type with a collapsed **Show the first bytes
-  as a hex dump** disclosure underneath. **Content** lists the matching files and lines from the
-  content search. Drag its left edge to resize it; the pane is clamped so the result list always
-  keeps its place and can never be hidden behind it.
+  images; folders; PDFs as rendered pages with **Previous/Next** page controls; Word `.docx`
+  documents as converted rendered pages; Word/ODF/spreadsheet/presentation documents as extracted
+  text; videos as a decoded frame or Explorer thumbnail; and audio files with their title, artist,
+  album, stream details, cover art or waveform. Formats with no preview show a card naming the
+  file type with a collapsed **Show the first bytes as a hex dump** disclosure underneath.
+  **Content** lists the matching files and lines from the content search. Drag its left edge to
+  resize it; the pane is clamped so the result list always keeps its place and can never be hidden
+  behind it.
 - **Status bar** — number of results and their total size, search time, and one indicator per drive:
   `…` waiting, `45%` reading the MFT, `1,234,567` entries found by a folder scan so far,
   `✔` ready, `⟳` refreshing in the background, `✖` failed (hover for details). The hover text

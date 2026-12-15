@@ -24,7 +24,7 @@ pub struct AudioPreview {
     pub album: Option<String>,
     /// Format, duration, rate, channels and bitrate, joined for one line.
     pub details: String,
-    /// Cover art decoded to straight RGBA, when the file embeds a readable picture.
+    /// Cover art (or a rendered waveform when there is no cover), as straight RGBA.
     pub cover: Option<(usize, usize, Vec<u8>)>,
 }
 
@@ -76,7 +76,8 @@ pub fn read_audio(path: &Path, ext: &str) -> Option<AudioPreview> {
 
     let cover = tag
         .and_then(|tag| tag.pictures().first())
-        .and_then(|picture| decode_cover(picture.data()));
+        .and_then(|picture| decode_cover(picture.data()))
+        .or_else(|| audio_waveform(path));
 
     Some(AudioPreview {
         title,
@@ -100,11 +101,88 @@ fn format_duration(duration: Duration) -> String {
     }
 }
 
-/// Decodes embedded cover art within the image budgets, scaled down to [`COVER_SIDE`].
-fn decode_cover(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
-    if bytes.is_empty() || bytes.len() as u64 > COVER_MAX_BYTES {
+/// Runs `program` without flashing a console window on Windows.
+fn hidden_command(program: &str) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    command
+}
+
+/// Decodes a video's first frame with ffmpeg when it is installed, returning straight RGBA.
+pub fn video_frame(path: &Path) -> Option<(usize, usize, Vec<u8>)> {
+    for seek in ["1", "0"] {
+        let Ok(output) = hidden_command("ffmpeg")
+            .args(["-v", "error", "-ss", seek, "-i"])
+            .arg(path)
+            .args(["-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"])
+            .output()
+        else {
+            return None;
+        };
+        if output.status.success()
+            && !output.stdout.is_empty()
+            && let Some(frame) = decode_image_bytes(&output.stdout, 1200)
+        {
+            return Some(frame);
+        }
+    }
+    None
+}
+
+/// Renders an audio waveform with ffmpeg when it is installed, as a transparent RGBA image.
+pub fn audio_waveform(path: &Path) -> Option<(usize, usize, Vec<u8>)> {
+    let Ok(output) = hidden_command("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .args(["-ac", "1", "-ar", "4000", "-f", "s16le", "-"])
+        .output()
+    else {
+        return None;
+    };
+    if !output.status.success() || output.stdout.len() < 4 {
         return None;
     }
+    let samples: Vec<i16> = output
+        .stdout
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| i16::from_le_bytes(*pair))
+        .collect();
+    if samples.is_empty() {
+        return None;
+    }
+    const WIDTH: usize = 900;
+    const HEIGHT: usize = 180;
+    let mut rgba = vec![0u8; WIDTH * HEIGHT * 4];
+    let mid = HEIGHT / 2;
+    // Draw one bar per image column; taller columns reach further from the centre line.
+    for x in 0..WIDTH {
+        let start = x * samples.len() / WIDTH;
+        let end = ((x + 1) * samples.len() / WIDTH)
+            .max(start + 1)
+            .min(samples.len());
+        let peak = samples[start..end]
+            .iter()
+            .map(|s| i32::from(*s).unsigned_abs())
+            .max()
+            .unwrap_or(0) as usize;
+        let half = (peak * (mid - 4) / 32768).max(1);
+        for y in mid.saturating_sub(half)..=(mid + half).min(HEIGHT - 1) {
+            let i = (y * WIDTH + x) * 4;
+            let shade = 150 + (y.abs_diff(mid) * 90 / (mid + 1)) as u8;
+            rgba[i..i + 4].copy_from_slice(&[0x2D, 0x9C, 0xDB, shade]);
+        }
+    }
+    Some((WIDTH, HEIGHT, rgba))
+}
+
+/// Decodes an image from bytes to straight RGBA within the preview limits.
+fn decode_image_bytes(bytes: &[u8], max_side: u32) -> Option<(usize, usize, Vec<u8>)> {
     let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut reader = image::ImageReader::new(Cursor::new(bytes))
             .with_guessed_format()
@@ -115,14 +193,22 @@ fn decode_cover(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
         limits.max_alloc = Some(COVER_MAX_ALLOC);
         reader.limits(limits);
         let mut image = reader.decode().ok()?;
-        if image.width().max(image.height()) > COVER_SIDE {
-            image = image.thumbnail(COVER_SIDE, COVER_SIDE);
+        if image.width().max(image.height()) > max_side {
+            image = image.thumbnail(max_side, max_side);
         }
         Some(image.into_rgba8())
     }))
     .ok()??;
     let (width, height) = decoded.dimensions();
     Some((width as usize, height as usize, decoded.into_raw()))
+}
+
+/// Decodes embedded cover art within the image budgets, scaled down to [`COVER_SIDE`].
+fn decode_cover(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
+    if bytes.is_empty() || bytes.len() as u64 > COVER_MAX_BYTES {
+        return None;
+    }
+    decode_image_bytes(bytes, COVER_SIDE)
 }
 
 #[cfg(test)]
