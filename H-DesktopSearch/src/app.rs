@@ -3255,6 +3255,11 @@ impl HDesktopSearchApp {
                     });
                     ui.close();
                 }
+                ui.separator();
+                if ui.button("Reset sort (Name, A to Z)").clicked() {
+                    picked = Some(Sort::default());
+                    ui.close();
+                }
                 picked
             },
         )
@@ -3754,10 +3759,14 @@ impl HDesktopSearchApp {
                         if response.drag_stopped() {
                             dragging = None;
                         }
-                        if response.hovered()
-                            && let Some(source) = dragging
+                        if let Some(source) = dragging
                             && source != *kind
-                            && ui.input(|i| i.pointer.any_down())
+                            && ui.input(|i| {
+                                i.pointer.any_down()
+                                    && i.pointer
+                                        .interact_pos()
+                                        .is_some_and(|pointer| hit.contains(pointer))
+                            })
                         {
                             reorder = Some((source, *kind));
                         }
