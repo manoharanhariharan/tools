@@ -491,10 +491,13 @@ pub fn install(ctx: &egui::Context) {
     style.spacing.interact_size.y = 26.0;
     style.spacing.menu_margin = egui::Margin::same(6);
     style.spacing.scroll = egui::style::ScrollStyle::solid();
-    style.spacing.scroll.bar_width = 12.0;
+    // Draw scroll handles in the text colour instead of the button fill: the fill is close to
+    // the track colour in several presets, which made the handles easy to lose.
+    style.spacing.scroll.foreground_color = true;
+    style.spacing.scroll.bar_width = 14.0;
     style.spacing.scroll.bar_inner_margin = 3.0;
     style.spacing.scroll.bar_outer_margin = 2.0;
-    style.spacing.scroll.handle_min_length = 36.0;
+    style.spacing.scroll.handle_min_length = 32.0;
     style
         .text_styles
         .insert(TextStyle::Heading, FontId::proportional(22.0));
