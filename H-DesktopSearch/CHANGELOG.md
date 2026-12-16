@@ -8,6 +8,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Skipped folders can be given an edited path before saving: right-clicking a folder result and
+  choosing **Skip folder in index** now opens an editable folder-path dialog with a **Save**
+  button (pre-filled with that folder), and the Files settings page has an **Edit path** button
+  for the selected folder rule. Saving validates the folder, refuses duplicate rows when editing,
+  applies the change, and re-indexes; invalid paths stay in the dialog with an error message so
+  they can be corrected before saving.
 - Incremental NTFS indexing through the volume USN change journal (`src/usn.rs`). A full MFT
   build records the journal ID, next USN and each entry's file reference number in the cache
   (format v4); a stale cached index on startup or the idle app every minute then reads only the

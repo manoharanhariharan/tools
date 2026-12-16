@@ -230,6 +230,10 @@ pub struct TextDialog {
     pub label: String,
     pub hint: String,
     pub value: String,
+    /// Text of the confirming button (`OK` by default; `Save` for folder-path edits).
+    pub confirm_label: String,
+    /// Validation message shown under the field while the dialog stays open.
+    pub error: Option<String>,
 }
 
 impl TextDialog {
@@ -245,7 +249,15 @@ impl TextDialog {
             label: label.into(),
             hint: hint.into(),
             value: value.into(),
+            confirm_label: "OK".into(),
+            error: None,
         }
+    }
+
+    /// Uses `label` on the confirming button instead of `OK`.
+    pub fn with_confirm(mut self, label: impl Into<String>) -> Self {
+        self.confirm_label = label.into();
+        self
     }
 
     pub fn show(&mut self, ctx: &egui::Context) -> Outcome<String> {
@@ -263,6 +275,12 @@ impl TextDialog {
                     .hint_text(&self.hint)
                     .desired_width(f32::INFINITY),
             );
+            if response.changed() {
+                self.error = None;
+            }
+            if let Some(error) = &self.error {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            }
             if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 apply = true;
             }
@@ -270,7 +288,10 @@ impl TextDialog {
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
-                        .add_enabled(!self.value.trim().is_empty(), egui::Button::new("OK"))
+                        .add_enabled(
+                            !self.value.trim().is_empty(),
+                            egui::Button::new(&self.confirm_label),
+                        )
                         .clicked()
                     {
                         apply = true;
@@ -653,5 +674,13 @@ mod tests {
         let mut dialog = TextDialog::new("t", "l", "h", "");
         dialog.open = false;
         assert_eq!(dialog.show(&egui::Context::default()), Outcome::Cancelled);
+    }
+
+    #[test]
+    fn text_dialogs_can_use_a_save_button_and_show_an_error() {
+        let dialog =
+            TextDialog::new("Edit skipped folder", "Path", "hint", "C:\\Temp").with_confirm("Save");
+        assert_eq!(dialog.confirm_label, "Save");
+        assert!(dialog.error.is_none());
     }
 }

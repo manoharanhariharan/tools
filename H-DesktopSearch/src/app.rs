@@ -729,6 +729,58 @@ struct FolderRule {
     priority: bool,
 }
 
+/// The folder-path dialog: editing an existing rule (`index` is `Some`) or saving the
+/// right-click "Skip folder in index" action (`index` is `None`, `action` is `Skip`).
+struct FolderPathEdit {
+    dialog: TextDialog,
+    index: Option<usize>,
+    action: FolderAction,
+}
+
+/// Applies an edited folder path to the rule table. Editing an existing row rejects a path
+/// already used by another row; a skip action from the result list merges into an existing row
+/// for the same path instead of adding a duplicate.
+fn apply_folder_path_edit(
+    rules: &mut Vec<FolderRule>,
+    index: Option<usize>,
+    action: FolderAction,
+    path: PathBuf,
+) -> Result<usize, String> {
+    if !path.is_dir() {
+        return Err(format!("Not a folder: {}", path.display()));
+    }
+    match index {
+        Some(i) => {
+            if i >= rules.len() {
+                return Err("That folder row is no longer in the list.".into());
+            }
+            if rules
+                .iter()
+                .enumerate()
+                .any(|(j, rule)| j != i && rule.path == path)
+            {
+                return Err("That folder is already in the list.".into());
+            }
+            rules[i].path = path;
+            rules[i].action = action;
+            Ok(i)
+        }
+        None => {
+            if let Some(j) = rules.iter().position(|rule| rule.path == path) {
+                rules[j].action = action;
+                Ok(j)
+            } else {
+                rules.push(FolderRule {
+                    path,
+                    action,
+                    priority: false,
+                });
+                Ok(rules.len() - 1)
+            }
+        }
+    }
+}
+
 /// How the results are drawn.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 enum ViewMode {
@@ -1061,6 +1113,7 @@ pub struct HDesktopSearchApp {
     file_types: Option<FileTypesDialog>,
     export_dialog: Option<TextDialog>,
     add_folder: Option<TextDialog>,
+    folder_edit: Option<FolderPathEdit>,
     delete_dialog: Option<DeleteDialog>,
     rename_dialog: Option<RenameDialog>,
     content_settings: Option<ContentSettingsDialog>,
@@ -1375,6 +1428,7 @@ impl HDesktopSearchApp {
             file_types: None,
             export_dialog: None,
             add_folder: None,
+            folder_edit: None,
             delete_dialog: None,
             rename_dialog: None,
             content_settings: None,
@@ -2275,24 +2329,17 @@ impl HDesktopSearchApp {
                 Ok(())
             }
             RowAction::ExcludeFolder => {
-                let mut folders = self.excluded_folders.clone();
-                let folder = PathBuf::from(&full);
-                folders.push(folder.clone());
-                if !self.folder_rules.iter().any(|rule| rule.path == folder) {
-                    self.folder_rules.push(FolderRule {
-                        path: folder,
-                        action: FolderAction::Skip,
-                        priority: false,
-                    });
-                } else if let Some(rule) = self
-                    .folder_rules
-                    .iter_mut()
-                    .find(|rule| rule.path == folder)
-                {
-                    rule.action = FolderAction::Skip;
-                }
-                self.set_excluded_folders(folders);
-                self.set_status(format!("Skipped folder in index: {full}"));
+                self.folder_edit = Some(FolderPathEdit {
+                    dialog: TextDialog::new(
+                        "Skip folder in index",
+                        "Folder path to skip (edit it before saving):",
+                        r"C:\Users\me\Documents\projects",
+                        full,
+                    )
+                    .with_confirm("Save"),
+                    index: None,
+                    action: FolderAction::Skip,
+                });
                 Ok(())
             }
             RowAction::Delete | RowAction::Rename | RowAction::CopyPath => unreachable!(),
@@ -4896,6 +4943,7 @@ impl HDesktopSearchApp {
         self.file_types.is_some()
             || self.export_dialog.is_some()
             || self.add_folder.is_some()
+            || self.folder_edit.is_some()
             || self.delete_dialog.is_some()
             || self.rename_dialog.is_some()
             || self.content_settings.is_some()
@@ -4906,6 +4954,7 @@ impl HDesktopSearchApp {
         self.file_types = None;
         self.export_dialog = None;
         self.add_folder = None;
+        self.folder_edit = None;
         self.delete_dialog = None;
         self.rename_dialog = None;
         self.content_settings = None;
@@ -4956,6 +5005,65 @@ impl HDesktopSearchApp {
                         self.set_extra_folders(folders);
                     } else {
                         self.set_status(format!("Not a folder: {}", path.display()));
+                    }
+                }
+                Outcome::Cancelled => {}
+            }
+        }
+        if let Some(edit) = self.folder_edit.take() {
+            let FolderPathEdit {
+                mut dialog,
+                index,
+                action,
+            } = edit;
+            match dialog.show(ctx) {
+                Outcome::Open => {
+                    self.folder_edit = Some(FolderPathEdit {
+                        dialog,
+                        index,
+                        action,
+                    });
+                }
+                Outcome::Applied(raw) => {
+                    match apply_folder_path_edit(
+                        &mut self.folder_rules,
+                        index,
+                        action,
+                        PathBuf::from(raw.trim()),
+                    ) {
+                        Ok(saved_index) => {
+                            let path = self
+                                .folder_rules
+                                .get(saved_index)
+                                .map(|rule| rule.path.clone())
+                                .unwrap_or_default();
+                            if index.is_some() {
+                                self.selected_folder_rule = Some(saved_index);
+                                self.apply_folder_rules();
+                                self.set_status(format!("Saved folder path: {}", path.display()));
+                            } else {
+                                // The result-list skip action mirrors the old immediate
+                                // exclusion behavior: exclude just the saved path and
+                                // re-index with fast NTFS indexing off while it is skipped.
+                                let mut folders = self.excluded_folders.clone();
+                                folders.push(path.clone());
+                                self.set_excluded_folders(folders);
+                                self.set_status(format!(
+                                    "Skipped folder in index: {}",
+                                    path.display()
+                                ));
+                            }
+                            self.selected_folder_rule = Some(saved_index);
+                        }
+                        Err(error) => {
+                            dialog.open = true;
+                            dialog.error = Some(error);
+                            self.folder_edit = Some(FolderPathEdit {
+                                dialog,
+                                index,
+                                action,
+                            });
+                        }
                     }
                 }
                 Outcome::Cancelled => {}
@@ -5843,6 +5951,7 @@ impl HDesktopSearchApp {
         let mut selected = self.selected_folder_rule;
         let mut changed = false;
         let mut remove = None;
+        let mut edit_path = None;
         egui::Frame::new()
             .stroke(Stroke::new(1.0, theme::border()))
             .inner_margin(2)
@@ -5985,6 +6094,14 @@ impl HDesktopSearchApp {
                 remove = Some(index);
             }
             if ui
+                .add_enabled(has_selection, egui::Button::new("Edit path"))
+                .on_hover_text("Edit the selected folder path and save it")
+                .clicked()
+                && let Some(index) = selected
+            {
+                edit_path = Some(index);
+            }
+            if ui
                 .add_enabled(has_selection, egui::Button::new("Modify"))
                 .on_hover_text("Switch between Include and Skip for the selected folder")
                 .clicked()
@@ -6014,6 +6131,26 @@ impl HDesktopSearchApp {
                 *apply_rules = true;
             }
         });
+        if let Some(index) = edit_path
+            && let Some(rule) = self.folder_rules.get(index).cloned()
+        {
+            let title = if rule.action == FolderAction::Skip {
+                "Edit skipped folder"
+            } else {
+                "Edit folder path"
+            };
+            self.folder_edit = Some(FolderPathEdit {
+                dialog: TextDialog::new(
+                    title,
+                    "Folder path (edit it and save):",
+                    r"C:\Users\me\Documents\projects",
+                    rule.path.display().to_string(),
+                )
+                .with_confirm("Save"),
+                index: Some(index),
+                action: rule.action,
+            });
+        }
         if let Some(index) = remove
             && index < self.folder_rules.len()
         {
@@ -8306,6 +8443,69 @@ mod tests {
         } else {
             assert_eq!(text, ["D:/Projects", "D:\\Projects\\", "E:\\Data\\\\"]);
         }
+    }
+
+    #[test]
+    fn editing_a_folder_path_updates_the_rule_and_rejects_duplicates() {
+        let root = std::env::temp_dir().join(format!(
+            "h-desktop-search-folder-edit-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let a = root.join("a");
+        let b = root.join("b");
+        let c = root.join("c");
+        let d = root.join("d");
+        for dir in [&a, &b, &c, &d] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let mut rules = vec![
+            FolderRule {
+                path: a.clone(),
+                action: FolderAction::Skip,
+                priority: false,
+            },
+            FolderRule {
+                path: b.clone(),
+                action: FolderAction::Include,
+                priority: false,
+            },
+        ];
+        // Editing the skipped row changes its saved path in place.
+        let saved =
+            apply_folder_path_edit(&mut rules, Some(0), FolderAction::Skip, c.clone()).unwrap();
+        assert_eq!(saved, 0);
+        assert_eq!(rules[0].path, c);
+        assert_eq!(rules[0].action, FolderAction::Skip);
+        // Another row's path is refused and the saved path stays intact.
+        let err =
+            apply_folder_path_edit(&mut rules, Some(0), FolderAction::Skip, b.clone()).unwrap_err();
+        assert!(err.contains("already in the list"), "{err}");
+        assert_eq!(rules[0].path, c);
+        // A non-folder is refused.
+        let err = apply_folder_path_edit(
+            &mut rules,
+            Some(0),
+            FolderAction::Skip,
+            root.join("missing"),
+        )
+        .unwrap_err();
+        assert!(err.contains("Not a folder"), "{err}");
+        assert_eq!(rules[0].path, c);
+        // A skip action for an existing path merges instead of duplicating the row.
+        let before = rules.len();
+        let merged =
+            apply_folder_path_edit(&mut rules, None, FolderAction::Skip, b.clone()).unwrap();
+        assert_eq!(rules.len(), before);
+        assert_eq!(rules[merged].path, b);
+        assert_eq!(rules[merged].action, FolderAction::Skip);
+        // A new skipped folder is added as a skipped row.
+        let added =
+            apply_folder_path_edit(&mut rules, None, FolderAction::Skip, d.clone()).unwrap();
+        assert_eq!(rules.len(), before + 1);
+        assert_eq!(rules[added].path, d);
+        assert_eq!(rules[added].action, FolderAction::Skip);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -153,6 +153,12 @@ its cache is older than the configured age (default 60 minutes); **File → Refr
 **Home → Rescan** (F5) forces it. Results stay searchable while re-indexing runs. Additional
 folders are not cached: they are walked again on each start.
 
+To skip a folder from the results list, right-click it and choose **Skip folder in index**. The
+dialog opens with the folder path pre-filled so it can be edited before pressing **Save**; saving
+adds the skipped-folder rule and re-indexes without that folder. The same path can be changed in
+Settings under **Files** by selecting a row and using **Edit path** (Save keeps the row's action).
+A non-folder path keeps the dialog open with an error instead of saving.
+
 With **Fast NTFS indexing** on (or when H-DesktopSearch runs as administrator), a stale cache and
 the idle window are refreshed incrementally through the NTFS USN change journal instead of
 rereading the whole drive: about once a minute only files created, renamed/moved, deleted or
