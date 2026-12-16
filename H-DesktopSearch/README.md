@@ -38,7 +38,7 @@ filters millions of entries on every keystroke.
 - **Fast NTFS indexing (Windows).** Turn on **Fast NTFS indexing** and a small elevated helper
   reads each drive's master file table directly, indexing a drive in seconds. The main window never
   needs administrator rights; without the helper, H-DesktopSearch uses a parallel folder scan.
-- **Instant startup.** Indexes are cached on disk and refreshed in the background.
+- **Instant startup.** Indexes are cached on disk and refreshed in the background. With **Fast NTFS indexing** on, refreshes are incremental through the NTFS USN change journal: only files created, renamed, moved, deleted or changed since the last checkpoint are patched, without rereading the whole drive.
 - **Everything-style queries.** Combine filters, wildcards and operators:
 
   | Query | Finds |
@@ -78,7 +78,7 @@ filters millions of entries on every keystroke.
 - **Keyboard map.** Press **?** or **Ctrl+/** anywhere to see every shortcut, including the
   quick-search bar keys.
 - **Folder exclusions.** Exclude any folder (and everything under it) from the index — from
-  Settings, or by right-clicking a folder result and choosing **Exclude folder from index**.
+  Settings, or by right-clicking a folder result and choosing **Skip folder in index**.
 - **Additional folders.** Index folder roots outside the fixed drives (removable or network
   volumes, or folders on a drive you excluded) from Settings; edits apply immediately.
 

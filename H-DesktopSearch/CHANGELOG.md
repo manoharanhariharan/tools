@@ -8,6 +8,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Incremental NTFS indexing through the volume USN change journal (`src/usn.rs`). A full MFT
+  build records the journal ID, next USN and each entry's file reference number in the cache
+  (format v4); a stale cached index on startup or the idle app every minute then reads only the
+  journal records written since that checkpoint and patches creates, renames (including moved
+  folders), deletes and metadata changes in memory without rereading the drive. A missing,
+  recreated or wrapped journal, an oversized delta, or a patched index that fails its checks
+  falls back to a full MFT rebuild. The elevated helper protocol now also serves delta requests
+  (`U` request; `J`/`N` replies), while folder-scan indexes and extra folders keep their existing
+  refresh behavior.
 - Multi-page PDF preview: **Previous/Next** page controls render any page through the pure-Rust
   rasterizer instead of showing only the first page. Word `.docx` documents are converted with
   `docxide-pdf` and also render page by page (text extraction stays as fallback).
@@ -74,6 +83,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Settings sidebar entries and folder paths are left-aligned with padding; skipped folders are
+  colour-coded red in the Files table and folder right-click now offers a red **Skip folder in
+  index** action. The Options window sizes itself to the screen so its main pages need no
+  vertical scroll.
+- Selected result rows use a high-contrast text colour, result columns shrink/clip inside the
+  results pane instead of drawing under the preview pane, and scrollbar handles use the
+  contrasting text colour with a wider bar.
+- Audio files get inline **Play audio / Stop audio** controls (Windows MCI) and videos get
+  **Play video** (default media player) in the preview pane.
 - The results pane can no longer be squeezed away by the preview/content pane: the right pane's
   width is clamped to what the window can spare (at least 300 px, or 440 px on wider windows, stay
   for the result list), including when shrinking the window or restoring a width remembered from a
@@ -147,7 +165,7 @@ All notable changes to this project are documented here. The format follows
   including the Windows quick-search bar keys.
 - `Ctrl+,` opens Settings.
 - Folder exclusions: exclude a folder (and its contents) from the index from Settings, or by
-  right-clicking a folder result and choosing "Exclude folder from index". Edits apply and
+  right-clicking a folder result and choosing "Skip folder in index". Edits apply and
   re-index immediately; while exclusions are set, drives are indexed with the folder scan so the
   exclusions are always honored.
 - Additional folders: index folder roots outside the fixed drives (removable and network volumes,

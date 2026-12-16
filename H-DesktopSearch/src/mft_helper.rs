@@ -7,13 +7,17 @@
 //! elevated instead (`H-DesktopSearch.exe --mft-helper <pipe>`, one UAC prompt).
 //!
 //! The helper only reads volumes. It connects to a named pipe the window created, answers
-//! "index drive X" requests with progress and the index in the cache format, and exits when the
-//! pipe closes. It writes no files, reads no settings and starts no programs. The window checks
-//! everything it receives exactly like a cache file ([`VolumeIndex::from_bytes`]).
+//! "index drive X" and "read drive X's USN journal changes since checkpoint" requests with
+//! progress and the serialized result, and exits when the pipe closes. It writes no files, reads
+//! no settings and starts no programs. The window checks everything it receives exactly like a
+//! cache file ([`VolumeIndex::from_bytes`]) or a delta ([`UsnDelta::from_bytes`]).
 //!
-//! Protocol, little-endian: the window sends `R` and a drive letter; the helper sends any number
-//! of `P` + progress (u64) + total (u64), then `D` + length (u64) + index, or `E` + length (u32)
-//! + UTF-8 message.
+//! Protocol, little-endian: the window sends `R` + a drive letter for a full MFT index, or `U` +
+//! a drive letter + journal ID (u64) + next USN (i64) for a USN journal delta. While a request
+//! runs the helper sends any number of `P` + progress (u64) + total (u64), then one reply:
+//! `D` + length (u64) + index (cache format) for `R`, `J` + length (u64) + serialized delta for
+//! `U`, `N` for `U` when no usable delta exists and the window must rebuild from the MFT, or
+//! `E` + length (u32) + UTF-8 message.
 //!
 //! While a request runs the window may send `C` to cancel it: the helper stops reading the
 //! volume and answers `E` (or the reply it was already sending). A `C` that arrives after the
@@ -22,7 +26,8 @@
 // The helper runs on Windows only; elsewhere it is built and tested but never started.
 #![cfg_attr(not(windows), allow(dead_code, unused_variables))]
 
-use crate::index::VolumeIndex;
+use crate::index::{JournalState, VolumeIndex};
+use crate::usn::{MAX_DELTA_BYTES, UsnDelta};
 use std::io::{self, Read, Write};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -43,6 +48,23 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 type ReadVolume<'a> = dyn Fn(char, &AtomicUsize, &AtomicUsize, &AtomicBool) -> anyhow::Result<VolumeIndex>
     + Sync
     + 'a;
+type ReadDelta<'a> = dyn Fn(
+        char,
+        JournalState,
+        &AtomicUsize,
+        &AtomicUsize,
+        &AtomicBool,
+    ) -> anyhow::Result<Option<UsnDelta>>
+    + Sync
+    + 'a;
+
+/// One request from the window. `Volume` reads a whole MFT; `Delta` reads journal changes since
+/// a checkpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Request {
+    Volume(char),
+    Delta(char, JournalState),
+}
 
 // ─── Protocol ───────────────────────────────────────────────────────────────
 
@@ -52,9 +74,10 @@ fn read_u64(r: &mut impl Read) -> io::Result<u64> {
     Ok(u64::from_le_bytes(b))
 }
 
-/// The next requested drive letter, or `None` once the window has closed the pipe. Skips the
-/// cancellations of requests that were answered before the helper saw them.
-fn read_request(r: &mut impl Read) -> io::Result<Option<char>> {
+/// The next request (`R` + letter for an index, `U` + letter + journal ID + next USN for a
+/// delta), or `None` once the window has closed the pipe. Skips the cancellations of requests
+/// that were answered before the helper saw them.
+fn read_request(r: &mut impl Read) -> io::Result<Option<Request>> {
     let mut kind = [0u8; 1];
     loop {
         match r.read_exact(&mut kind) {
@@ -73,8 +96,19 @@ fn read_request(r: &mut impl Read) -> io::Result<Option<char>> {
     }
     let mut letter = [0u8; 1];
     r.read_exact(&mut letter)?;
-    match [kind[0], letter[0]] {
-        [b'R', letter @ b'A'..=b'Z'] => Ok(Some(letter as char)),
+    if !letter[0].is_ascii_uppercase() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "bad request"));
+    }
+    match kind[0] {
+        b'R' => Ok(Some(Request::Volume(letter[0] as char))),
+        b'U' => {
+            let id = read_u64(r)?;
+            let next_usn = read_u64(r)? as i64;
+            Ok(Some(Request::Delta(
+                letter[0] as char,
+                JournalState { id, next_usn },
+            )))
+        }
         _ => Err(io::Error::new(io::ErrorKind::InvalidData, "bad request")),
     }
 }
@@ -113,39 +147,82 @@ impl Pending for std::fs::File {
     }
 }
 
+/// What one job produced, keeping reader errors and panics separate for the reply.
+enum JobOutcome<T> {
+    Ok(T),
+    Failed(String),
+    Panicked,
+}
+
+/// Runs one volume-reading job while watching for cancellation and sending progress messages.
+fn run_job<T: Send>(
+    conn: &mut (impl Read + Write + Pending),
+    job: impl FnOnce(&AtomicUsize, &AtomicUsize, &AtomicBool) -> anyhow::Result<T> + Send,
+) -> io::Result<JobOutcome<T>> {
+    let (progress, total, cancel) = (
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+        AtomicBool::new(false),
+    );
+    let result = std::thread::scope(|s| -> io::Result<_> {
+        let job = s.spawn(|| job(&progress, &total, &cancel));
+        while !job.is_finished() {
+            if let Err(e) =
+                check_cancel(conn, &cancel).and_then(|()| send_progress(conn, &progress, &total))
+            {
+                // The window is gone (or out of step): stop reading the volume rather than
+                // finish for nobody.
+                cancel.store(true, Ordering::Relaxed);
+                return Err(e);
+            }
+            std::thread::sleep(PROGRESS_EVERY);
+        }
+        Ok(job.join())
+    })?;
+    Ok(match result {
+        Ok(Ok(value)) => JobOutcome::Ok(value),
+        Ok(Err(e)) => JobOutcome::Failed(e.to_string()),
+        Err(_) => JobOutcome::Panicked,
+    })
+}
+
 /// The helper's side: answers requests until the window closes the pipe.
-fn serve(conn: &mut (impl Read + Write + Pending), read_volume: &ReadVolume) -> io::Result<()> {
-    while let Some(letter) = read_request(conn)? {
-        let (progress, total, cancel) = (
-            AtomicUsize::new(0),
-            AtomicUsize::new(0),
-            AtomicBool::new(false),
-        );
-        let result = std::thread::scope(|s| -> io::Result<_> {
-            let job = s.spawn(|| read_volume(letter, &progress, &total, &cancel));
-            while !job.is_finished() {
-                if let Err(e) = check_cancel(conn, &cancel)
-                    .and_then(|()| send_progress(conn, &progress, &total))
-                {
-                    // The window is gone (or out of step): stop reading the volume rather than
-                    // finish for nobody.
-                    cancel.store(true, Ordering::Relaxed);
-                    return Err(e);
+fn serve(
+    conn: &mut (impl Read + Write + Pending),
+    read_volume: &ReadVolume,
+    read_delta: &ReadDelta,
+) -> io::Result<()> {
+    while let Some(request) = read_request(conn)? {
+        match request {
+            Request::Volume(letter) => {
+                let outcome = run_job(conn, |p, t, c| read_volume(letter, p, t, c))?;
+                match outcome {
+                    JobOutcome::Ok(v) => {
+                        let mut bytes = Vec::new();
+                        v.serialize(&mut bytes)?;
+                        conn.write_all(b"D")?;
+                        conn.write_all(&(bytes.len() as u64).to_le_bytes())?;
+                        conn.write_all(&bytes)?;
+                    }
+                    JobOutcome::Failed(message) => send_error(conn, &message)?,
+                    JobOutcome::Panicked => send_error(conn, "the NTFS reader panicked")?,
                 }
-                std::thread::sleep(PROGRESS_EVERY);
             }
-            Ok(job.join())
-        })?;
-        match result {
-            Ok(Ok(v)) => {
-                let mut bytes = Vec::new();
-                v.serialize(&mut bytes)?;
-                conn.write_all(b"D")?;
-                conn.write_all(&(bytes.len() as u64).to_le_bytes())?;
-                conn.write_all(&bytes)?;
+            Request::Delta(letter, state) => {
+                let outcome = run_job(conn, |p, t, c| read_delta(letter, state, p, t, c))?;
+                match outcome {
+                    JobOutcome::Ok(Some(delta)) => {
+                        let mut bytes = Vec::new();
+                        delta.serialize(&mut bytes)?;
+                        conn.write_all(b"J")?;
+                        conn.write_all(&(bytes.len() as u64).to_le_bytes())?;
+                        conn.write_all(&bytes)?;
+                    }
+                    JobOutcome::Ok(None) => conn.write_all(b"N")?,
+                    JobOutcome::Failed(message) => send_error(conn, &message)?,
+                    JobOutcome::Panicked => send_error(conn, "the NTFS reader panicked")?,
+                }
             }
-            Ok(Err(e)) => send_error(conn, &e.to_string())?,
-            Err(_) => send_error(conn, "the NTFS reader panicked")?,
         }
         conn.flush()?;
     }
@@ -183,10 +260,14 @@ fn send_error(conn: &mut impl Write, message: &str) -> io::Result<()> {
     conn.write_all(bytes)
 }
 
-/// What the helper answered to one request. Both leave the pipe in step for the next request.
+/// What the helper answered to one request. All leave the pipe in step for the next request.
 enum Reply {
     /// The serialized index, not yet checked.
     Index(Vec<u8>),
+    /// The serialized delta, not yet checked.
+    Delta(Vec<u8>),
+    /// No usable delta (journal missing, recreated or wrapped): rebuild from the MFT.
+    NoDelta,
     /// The helper's reader failed with this message.
     Failed(String),
 }
@@ -196,12 +277,19 @@ enum Reply {
 /// the pipe is free for the next request without waiting for a read nobody wants.
 fn request(
     conn: &mut (impl Read + Write),
-    letter: char,
+    request: Request,
     progress: &AtomicUsize,
     total: &AtomicUsize,
     cancel: &AtomicBool,
 ) -> anyhow::Result<Reply> {
-    conn.write_all(&[b'R', letter as u8])?;
+    match request {
+        Request::Volume(letter) => conn.write_all(&[b'R', letter as u8])?,
+        Request::Delta(letter, state) => {
+            conn.write_all(&[b'U', letter as u8])?;
+            conn.write_all(&state.id.to_le_bytes())?;
+            conn.write_all(&state.next_usn.to_le_bytes())?;
+        }
+    }
     conn.flush()?;
     let mut cancel_sent = false;
     loop {
@@ -217,7 +305,7 @@ fn request(
                     cancel_sent = true;
                 }
             }
-            b'D' => {
+            b'D' if matches!(request, Request::Volume(_)) => {
                 let len = read_u64(conn)?;
                 anyhow::ensure!(
                     len <= MAX_INDEX_BYTES,
@@ -231,6 +319,21 @@ fn request(
                 );
                 return Ok(Reply::Index(data));
             }
+            b'J' if matches!(request, Request::Delta(..)) => {
+                let len = read_u64(conn)?;
+                anyhow::ensure!(
+                    len <= MAX_DELTA_BYTES,
+                    "the NTFS helper sent a USN delta over 512 MiB"
+                );
+                let mut data = Vec::new();
+                conn.take(len).read_to_end(&mut data)?;
+                anyhow::ensure!(
+                    data.len() as u64 == len,
+                    "the NTFS helper's USN delta was cut short"
+                );
+                return Ok(Reply::Delta(data));
+            }
+            b'N' if matches!(request, Request::Delta(..)) => return Ok(Reply::NoDelta),
             b'E' => {
                 let mut len = [0u8; 4];
                 conn.read_exact(&mut len)?;
@@ -345,18 +448,17 @@ impl MftHelper {
         self.alive.load(Ordering::Relaxed)
     }
 
-    /// Reads drive `letter`'s master file table in the helper. Requests wait for each other;
+    /// Sends one request to the helper under the idle watchdog. Requests wait for each other;
     /// one whose job was `cancel`led while it waited is not sent, and one cancelled while the
     /// helper reads stops that read within a progress interval or so. A helper that stays silent
     /// for [`IDLE_TIMEOUT`] is given up on.
-    pub fn read_volume(
+    fn exchange(
         &self,
-        letter: char,
+        req: Request,
         progress: &AtomicUsize,
         total: &AtomicUsize,
         cancel: &AtomicBool,
-    ) -> anyhow::Result<VolumeIndex> {
-        anyhow::ensure!(letter.is_ascii_uppercase(), "bad drive letter");
+    ) -> anyhow::Result<Reply> {
         let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         anyhow::ensure!(!cancel.load(Ordering::Relaxed), "cancelled");
         let Some(pipe) = conn.as_mut() else {
@@ -375,7 +477,7 @@ impl MftHelper {
                     heard,
                     timed_out,
                 },
-                letter,
+                req,
                 progress,
                 total,
                 cancel,
@@ -383,11 +485,10 @@ impl MftHelper {
             drop(done);
             reply
         });
-        // Only a failed exchange leaves the pipe out of step. A reader error or an index that
+        // Only a failed exchange leaves the pipe out of step. A reader error or a payload that
         // fails the checks below arrived whole, so the helper stays usable.
         match reply {
-            Ok(Reply::Index(data)) => Ok(VolumeIndex::from_bytes(data, letter)?),
-            Ok(Reply::Failed(message)) => anyhow::bail!("{message}"),
+            Ok(reply) => Ok(reply),
             Err(e) => {
                 *conn = None;
                 self.alive.store(false, Ordering::Relaxed);
@@ -396,6 +497,43 @@ impl MftHelper {
                 }
                 Err(e)
             }
+        }
+    }
+
+    /// Reads drive `letter`'s master file table in the helper.
+    pub fn read_volume(
+        &self,
+        letter: char,
+        progress: &AtomicUsize,
+        total: &AtomicUsize,
+        cancel: &AtomicBool,
+    ) -> anyhow::Result<VolumeIndex> {
+        anyhow::ensure!(letter.is_ascii_uppercase(), "bad drive letter");
+        match self.exchange(Request::Volume(letter), progress, total, cancel)? {
+            Reply::Index(data) => Ok(VolumeIndex::from_bytes(data, letter)?),
+            Reply::Failed(message) => anyhow::bail!("{message}"),
+            Reply::Delta(_) | Reply::NoDelta => {
+                anyhow::bail!("bad reply from the NTFS helper")
+            }
+        }
+    }
+
+    /// Reads drive `letter`'s USN journal changes since `state`. `Ok(None)` means no usable
+    /// delta was available and the caller should rebuild from the MFT.
+    pub fn read_delta(
+        &self,
+        letter: char,
+        state: JournalState,
+        progress: &AtomicUsize,
+        total: &AtomicUsize,
+        cancel: &AtomicBool,
+    ) -> anyhow::Result<Option<UsnDelta>> {
+        anyhow::ensure!(letter.is_ascii_uppercase(), "bad drive letter");
+        match self.exchange(Request::Delta(letter, state), progress, total, cancel)? {
+            Reply::NoDelta => Ok(None),
+            Reply::Delta(data) => Ok(Some(UsnDelta::from_bytes(data)?)),
+            Reply::Failed(message) => anyhow::bail!("{message}"),
+            Reply::Index(_) => anyhow::bail!("bad reply from the NTFS helper"),
         }
     }
 
@@ -446,7 +584,7 @@ pub fn run_helper(pipe: &std::ffi::OsStr) -> i32 {
     let Ok(mut conn) = open_client(name) else {
         return 3;
     };
-    match serve(&mut conn, &crate::mft::read_volume) {
+    match serve(&mut conn, &crate::mft::read_volume, &crate::usn::read_delta) {
         Ok(()) => 0,
         Err(_) => 1,
     }
@@ -657,6 +795,16 @@ mod tests {
     /// A job that was never cancelled.
     static GO: AtomicBool = AtomicBool::new(false);
 
+    fn no_delta(
+        _: char,
+        _: JournalState,
+        _: &AtomicUsize,
+        _: &AtomicUsize,
+        _: &AtomicBool,
+    ) -> anyhow::Result<Option<UsnDelta>> {
+        Ok(None)
+    }
+
     fn pipe_name(label: &str) -> String {
         format!("{PIPE_PREFIX}{}-{label}", std::process::id())
     }
@@ -674,7 +822,8 @@ mod tests {
         let read = move |letter, progress: &AtomicUsize, total: &AtomicUsize, _: &AtomicBool| {
             read(letter, progress, total)
         };
-        let helper = std::thread::spawn(move || serve(&mut open_client(&name).unwrap(), &read));
+        let helper =
+            std::thread::spawn(move || serve(&mut open_client(&name).unwrap(), &read, &no_delta));
         win::wait_connected(
             &server,
             std::process::id(),
@@ -683,6 +832,93 @@ mod tests {
         )
         .unwrap();
         (MftHelper::new(std::fs::File::from(server)), helper)
+    }
+
+    /// The delta request carries the drive and journal checkpoint, and replies carry either a
+    /// serialized delta, a "rebuild from MFT" marker, or a reader error without losing the helper.
+    #[test]
+    fn window_and_helper_exchange_usn_deltas() {
+        let name = pipe_name("a9");
+        let server = win::create_server(&name).unwrap();
+        let calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let counter = std::sync::Arc::clone(&calls);
+        let expected = UsnDelta {
+            state: JournalState {
+                id: 7,
+                next_usn: 500,
+            },
+            changes: vec![crate::usn::UsnChange {
+                frn: 99,
+                parent_frn: 5,
+                usn: 450,
+                reason: crate::usn::USN_REASON_FILE_CREATE,
+                attrs: 0,
+                name: "new.txt".into(),
+            }],
+        };
+        let reply = expected.clone();
+        let read_delta = move |letter: char,
+                               state: JournalState,
+                               _: &AtomicUsize,
+                               _: &AtomicUsize,
+                               _: &AtomicBool| {
+            assert_eq!(letter, 'C');
+            assert_eq!(
+                state,
+                JournalState {
+                    id: 7,
+                    next_usn: 400
+                }
+            );
+            match counter.fetch_add(1, Ordering::Relaxed) {
+                0 => Ok(Some(reply.clone())),
+                1 => Ok(None),
+                _ => anyhow::bail!("journal read failed"),
+            }
+        };
+        let read_volume = |_: char, _: &AtomicUsize, _: &AtomicUsize, _: &AtomicBool| Ok(sample());
+        let helper = std::thread::spawn(move || {
+            serve(&mut open_client(&name).unwrap(), &read_volume, &read_delta)
+        });
+        win::wait_connected(
+            &server,
+            std::process::id(),
+            || false,
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        let window = MftHelper::new(std::fs::File::from(server));
+        let state = JournalState {
+            id: 7,
+            next_usn: 400,
+        };
+        assert_eq!(
+            window
+                .read_delta('C', state, &AtomicUsize::new(0), &AtomicUsize::new(0), &GO)
+                .unwrap(),
+            Some(expected)
+        );
+        assert!(
+            window
+                .read_delta('C', state, &AtomicUsize::new(0), &AtomicUsize::new(0), &GO)
+                .unwrap()
+                .is_none()
+        );
+        let err = window
+            .read_delta('C', state, &AtomicUsize::new(0), &AtomicUsize::new(0), &GO)
+            .expect_err("the third delta request fails");
+        assert!(err.to_string().contains("journal read failed"), "{err}");
+        assert!(window.is_alive(), "a reader error keeps the helper");
+        assert_eq!(
+            window
+                .read_volume('C', &AtomicUsize::new(0), &AtomicUsize::new(0), &GO)
+                .unwrap()
+                .len(),
+            sample().len()
+        );
+        assert_eq!(calls.load(Ordering::Relaxed), 3);
+        drop(window);
+        helper.join().unwrap().unwrap();
     }
 
     /// The window and helper sides end to end over a real pipe (without elevation): progress,
@@ -858,8 +1094,12 @@ mod tests {
             anyhow::bail!("cancelled")
         };
         let start = std::time::Instant::now();
-        let err = serve(&mut GoneWindow(io::Cursor::new(b"RC".to_vec())), &read)
-            .expect_err("the window is gone");
+        let err = serve(
+            &mut GoneWindow(io::Cursor::new(b"RC".to_vec())),
+            &read,
+            &no_delta,
+        )
+        .expect_err("the window is gone");
         assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
         assert!(
             start.elapsed() < Duration::from_secs(5),
@@ -888,7 +1128,8 @@ mod tests {
             }
             anyhow::bail!("cancelled")
         };
-        let helper = std::thread::spawn(move || serve(&mut open_client(&name).unwrap(), &read));
+        let helper =
+            std::thread::spawn(move || serve(&mut open_client(&name).unwrap(), &read, &no_delta));
         win::wait_connected(
             &server,
             std::process::id(),
@@ -935,12 +1176,27 @@ mod tests {
     fn late_cancellations_are_ignored() {
         assert_eq!(
             read_request(&mut io::Cursor::new(b"CCRD".to_vec())).unwrap(),
-            Some('D')
+            Some(Request::Volume('D'))
         );
         assert_eq!(
             read_request(&mut io::Cursor::new(b"C".to_vec())).unwrap(),
             None
         );
+        let mut delta = b"CUC".to_vec();
+        delta.extend_from_slice(&77u64.to_le_bytes());
+        delta.extend_from_slice(&1234u64.to_le_bytes());
+        assert_eq!(
+            read_request(&mut io::Cursor::new(delta)).unwrap(),
+            Some(Request::Delta(
+                'C',
+                JournalState {
+                    id: 77,
+                    next_usn: 1234
+                }
+            ))
+        );
+        assert!(read_request(&mut io::Cursor::new(b"Rx".to_vec())).is_err());
+        assert!(read_request(&mut io::Cursor::new(b"X".to_vec())).is_err());
     }
 
     /// A helper that takes a request and then says nothing is given up on after the idle
@@ -953,7 +1209,7 @@ mod tests {
         let hung = std::sync::Arc::clone(&release);
         let helper = std::thread::spawn(move || {
             let mut conn = open_client(&name).unwrap();
-            assert_eq!(read_request(&mut conn).unwrap(), Some('C'));
+            assert_eq!(read_request(&mut conn).unwrap(), Some(Request::Volume('C')));
             let deadline = Instant::now() + Duration::from_secs(10);
             while !hung.load(Ordering::Relaxed) && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(10));

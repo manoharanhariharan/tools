@@ -49,6 +49,25 @@ pub struct Entry {
     pub ctime: i64,
     /// Last access time as a Windows FILETIME, 0 when unknown.
     pub atime: i64,
+    /// NTFS file reference (record number and sequence number); 0 for folder-scan entries.
+    pub frn: u64,
+}
+
+/// Where an NTFS volume's USN journal stood when the index was built or last patched.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct JournalState {
+    pub id: u64,
+    pub next_usn: i64,
+}
+
+/// Metadata read for an entry changed by a USN journal record.
+#[derive(Clone, Copy, Debug)]
+pub struct FileMeta {
+    pub attrs: u32,
+    pub size: u64,
+    pub mtime: i64,
+    pub ctime: i64,
+    pub atime: i64,
 }
 
 impl Entry {
@@ -83,6 +102,8 @@ pub struct VolumeIndex {
     pub source: Source,
     pub built_at: SystemTime,
     pub build_time: Duration,
+    /// USN journal checkpoint for an MFT-built index, used for incremental refreshes.
+    pub journal: Option<JournalState>,
     names: String,
     lower: String,
     entries: Vec<Entry>,
@@ -283,6 +304,8 @@ pub struct VolumeBuilder {
     arena_limit: usize,
     /// Set once a name did not fit; see [`VolumeBuilder::check_capacity`].
     full: bool,
+    /// USN journal checkpoint recorded in the finished index.
+    journal: Option<JournalState>,
 }
 
 impl VolumeBuilder {
@@ -296,6 +319,7 @@ impl VolumeBuilder {
             entries: Vec::with_capacity(1 << 16),
             arena_limit: u32::MAX as usize,
             full: false,
+            journal: None,
         };
         b.push(&volume_name(letter), NONE, ATTR_DIRECTORY, 0, 0);
         b
@@ -312,9 +336,60 @@ impl VolumeBuilder {
             entries: Vec::with_capacity(1 << 12),
             arena_limit: u32::MAX as usize,
             full: false,
+            journal: None,
         };
         b.push(&root, NONE, ATTR_DIRECTORY, 0, 0);
         b
+    }
+
+    /// A builder initialized with a copy of an existing index. Entry ids stay the same, so USN
+    /// delta patching can update only the entries it touches and reuse the rest.
+    pub fn from_index(index: &VolumeIndex) -> Self {
+        let mut entries = index.entries.clone();
+        if let Some(root) = entries.first_mut() {
+            root.parent = NONE;
+        }
+        Self {
+            letter: index.letter,
+            root: index.root.clone(),
+            names: index.names.clone(),
+            lower: index.lower.clone(),
+            entries,
+            arena_limit: u32::MAX as usize,
+            full: false,
+            journal: index.journal,
+        }
+    }
+
+    /// Sets the root entry's NTFS file reference (record 5 of the MFT).
+    pub fn set_root_frn(&mut self, frn: u64) {
+        if let Some(root) = self.entries.first_mut() {
+            root.frn = frn;
+        }
+    }
+
+    /// Sets the USN journal checkpoint stored in the finished index.
+    pub fn set_journal(&mut self, journal: Option<JournalState>) {
+        self.journal = journal;
+    }
+
+    /// Adds an entry with its NTFS file reference.
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_record(
+        &mut self,
+        name: &str,
+        parent: u32,
+        attrs: u32,
+        size: u64,
+        mtime: i64,
+        ctime: i64,
+        atime: i64,
+        frn: u64,
+    ) -> u32 {
+        let mut e = self.make_entry(name, parent, attrs, size, mtime, ctime, atime);
+        e.frn = frn;
+        self.entries.push(e);
+        (self.entries.len() - 1) as u32
     }
 
     pub fn len(&self) -> usize {
@@ -395,6 +470,7 @@ impl VolumeBuilder {
             mtime,
             ctime,
             atime,
+            frn: 0,
         }
     }
 
@@ -509,6 +585,7 @@ impl VolumeBuilder {
             source,
             built_at: SystemTime::now(),
             build_time,
+            journal: self.journal,
             names: self.names,
             lower: self.lower,
             entries: self.entries,
@@ -517,6 +594,371 @@ impl VolumeBuilder {
             by_size,
             by_date,
         }
+    }
+}
+
+impl VolumeIndex {
+    /// Patches this NTFS index with USN journal changes and returns a refreshed snapshot.
+    ///
+    /// Entries are updated in place by FRN, so untouched entries keep their ids and a renamed
+    /// directory keeps its children attached. `metadata` resolves current size and times for the
+    /// entries the journal touched (deleted or inaccessible ones may return `None`). The index
+    /// falls back to a full MFT rebuild if this returns an error.
+    pub fn apply_usn_delta(
+        &self,
+        delta: &crate::usn::UsnDelta,
+        metadata: &dyn Fn(&str) -> Option<FileMeta>,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> anyhow::Result<VolumeIndex> {
+        use crate::usn::{
+            USN_REASON_FILE_DELETE, USN_REASON_RENAME_NEW_NAME, USN_REASON_RENAME_OLD_NAME,
+        };
+        use std::collections::{HashMap, HashSet};
+        use std::sync::atomic::Ordering;
+
+        let start = std::time::Instant::now();
+        anyhow::ensure!(
+            self.source == Source::Mft,
+            "the index was not built from the NTFS master file table"
+        );
+        let root_frn = self.entries.first().map_or(0, |e| e.frn);
+        anyhow::ensure!(root_frn != 0, "the index has no NTFS root reference");
+
+        let mut b = VolumeBuilder::from_index(self);
+        let old_count = b.entries.len();
+        let relevant: HashSet<u64> = delta.changes.iter().map(|c| c.frn).collect();
+        let mut dir_by_frn: HashMap<u64, u32> = HashMap::new();
+        dir_by_frn.insert(root_frn, 0);
+        let mut keys: HashMap<(u64, u64, String), u32> = HashMap::new();
+        let mut frn_ids: HashMap<u64, Vec<u32>> = HashMap::new();
+        for i in 1..old_count {
+            let e = b.entries[i];
+            if e.parent == NONE {
+                continue;
+            }
+            anyhow::ensure!(e.frn != 0, "an index entry has no NTFS file reference");
+            let parent = e.parent as usize;
+            anyhow::ensure!(parent < old_count, "bad parent id");
+            let parent_frn = if parent == 0 {
+                root_frn
+            } else {
+                let pf = b.entries[parent].frn;
+                anyhow::ensure!(pf != 0, "the parent entry has no NTFS file reference");
+                pf
+            };
+            if e.is_dir() {
+                dir_by_frn.entry(e.frn).or_insert(i as u32);
+            }
+            if relevant.contains(&e.frn) {
+                let lower_name = arena_str(&b.lower, e.lower_off, e.lower_len)
+                    .unwrap_or("")
+                    .to_string();
+                keys.insert((e.frn, parent_frn, lower_name), i as u32);
+                frn_ids.entry(e.frn).or_default().push(i as u32);
+            }
+        }
+
+        type Key = (u64, u64, String);
+        let mut touched: HashSet<u32> = HashSet::new();
+        let mut pending_parent: Vec<(u32, u64)> = Vec::new();
+        let mut pending_rename: HashMap<u64, Vec<(u32, Key)>> = HashMap::new();
+
+        for change in &delta.changes {
+            if cancel.load(Ordering::Relaxed) {
+                anyhow::bail!("cancelled");
+            }
+            let reason = change.reason;
+            if reason & USN_REASON_FILE_DELETE != 0 {
+                let ids: Vec<u32> = frn_ids.get(&change.frn).cloned().unwrap_or_default();
+                for id in ids {
+                    let Some(e) = b.entries.get_mut(id as usize) else {
+                        continue;
+                    };
+                    if e.parent == NONE {
+                        continue;
+                    }
+                    e.parent = NONE;
+                    e.size = 0;
+                    if dir_by_frn.get(&change.frn) == Some(&id) {
+                        dir_by_frn.remove(&change.frn);
+                    }
+                }
+                continue;
+            }
+            let rename_old_only = reason & USN_REASON_RENAME_OLD_NAME != 0
+                && reason & USN_REASON_RENAME_NEW_NAME == 0;
+            let name_src = truncate_name(&change.name);
+            let clean = if valid_name(name_src) {
+                name_src.to_string()
+            } else {
+                "?".to_string()
+            };
+            let key = (change.frn, change.parent_frn, clean.to_lowercase());
+            if rename_old_only {
+                if let Some(id) = keys
+                    .remove(&key)
+                    .filter(|&id| b.entries.get(id as usize).is_some_and(|e| e.parent != NONE))
+                {
+                    pending_rename
+                        .entry(change.frn)
+                        .or_default()
+                        .push((id, key));
+                }
+                continue;
+            }
+            let rename_new = reason & USN_REASON_RENAME_NEW_NAME != 0;
+            let pending_id = if rename_new {
+                pending_rename.get_mut(&change.frn).and_then(|list| {
+                    list.pop().and_then(|(id, old_key)| {
+                        if b.entries.get(id as usize).is_some_and(|e| e.parent != NONE) {
+                            Some((id, old_key))
+                        } else {
+                            None
+                        }
+                    })
+                })
+            } else {
+                None
+            };
+            let existing = keys
+                .get(&key)
+                .copied()
+                .filter(|&id| b.entries.get(id as usize).is_some_and(|e| e.parent != NONE));
+            if let Some(id) = existing {
+                if let Some(e) = b.entries.get_mut(id as usize)
+                    && change.attrs != 0
+                {
+                    e.attrs = change.attrs & 0x0FFF_FFFF;
+                }
+                if let Some((old_id, _)) = pending_id
+                    && let Some(e) = b.entries.get_mut(old_id as usize)
+                {
+                    e.parent = NONE;
+                    e.size = 0;
+                }
+                touched.insert(id);
+            } else if let Some((id, _old_key)) = pending_id {
+                let parent = if change.parent_frn == root_frn {
+                    0
+                } else {
+                    dir_by_frn.get(&change.parent_frn).copied().unwrap_or(NONE)
+                };
+                let old = b.entries[id as usize];
+                let attrs = if change.attrs != 0 {
+                    change.attrs & 0x0FFF_FFFF
+                } else {
+                    old.attrs
+                };
+                let mut built = b.make_entry(
+                    &clean, parent, attrs, old.size, old.mtime, old.ctime, old.atime,
+                );
+                built.frn = old.frn;
+                b.entries[id as usize] = built;
+                if parent == NONE {
+                    pending_parent.push((id, change.parent_frn));
+                }
+                keys.insert(key, id);
+                touched.insert(id);
+            } else {
+                if b.entries.len() >= NONE as usize {
+                    anyhow::bail!("the drive has more than {} entries", NONE - 1);
+                }
+                let parent = if change.parent_frn == root_frn {
+                    0
+                } else {
+                    dir_by_frn.get(&change.parent_frn).copied().unwrap_or(NONE)
+                };
+                let attrs = change.attrs & 0x0FFF_FFFF;
+                let id = b.push_record(&clean, parent, attrs, 0, 0, 0, 0, change.frn);
+                if parent == NONE {
+                    pending_parent.push((id, change.parent_frn));
+                }
+                keys.insert(key, id);
+                frn_ids.entry(change.frn).or_default().push(id);
+                if attrs & ATTR_DIRECTORY != 0 {
+                    dir_by_frn.insert(change.frn, id);
+                }
+                touched.insert(id);
+            }
+        }
+        // A rename-old record whose new-name record was outside this journal range keeps the
+        // old name rather than making the file disappear.
+        for (_, list) in pending_rename {
+            for (id, old_key) in list {
+                if b.entries.get(id as usize).is_some_and(|e| e.parent != NONE) {
+                    keys.entry(old_key).or_insert(id);
+                }
+            }
+        }
+        // Resolve parents of entries whose directory appeared later in the journal records.
+        for (id, parent_frn) in pending_parent {
+            let parent = if parent_frn == root_frn {
+                Some(0)
+            } else {
+                dir_by_frn.get(&parent_frn).copied()
+            };
+            if let Some(parent) = parent.filter(|&p| {
+                p == 0 || (p as usize) < b.entries.len() && b.entries[p as usize].parent != NONE
+            }) && let Some(e) = b.entries.get_mut(id as usize)
+            {
+                e.parent = parent;
+            }
+        }
+
+        // Drop entries whose parent was deleted (and anything attached below them). This mirrors
+        // `check_tree`: every linked entry must reach the root, and loops are rejected.
+        let n = b.entries.len();
+        let mut state = vec![0u8; n];
+        state[0] = 2;
+        let mut chain: Vec<u32> = Vec::new();
+        for start in 1..n {
+            if state[start] != 0 {
+                continue;
+            }
+            let mut cur = start as u32;
+            while state[cur as usize] == 0 {
+                let parent = b.entries[cur as usize].parent;
+                if parent == NONE || parent as usize >= n {
+                    state[cur as usize] = 3;
+                    break;
+                }
+                state[cur as usize] = 1;
+                chain.push(cur);
+                cur = parent;
+            }
+            match state[cur as usize] {
+                1 => {
+                    for id in chain.drain(..) {
+                        state[id as usize] = 3;
+                        b.entries[id as usize].parent = NONE;
+                        b.entries[id as usize].size = 0;
+                    }
+                }
+                verdict => {
+                    let rooted = verdict == 2;
+                    for id in chain.drain(..) {
+                        state[id as usize] = if rooted { 2 } else { 3 };
+                        if !rooted {
+                            b.entries[id as usize].parent = NONE;
+                            b.entries[id as usize].size = 0;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Refresh metadata for entries the journal touched. A stat failure (for example a file
+        // the user cannot open) leaves the attributes from the journal record in place.
+        for (step, id) in touched.into_iter().enumerate() {
+            if step % 256 == 0 && cancel.load(Ordering::Relaxed) {
+                anyhow::bail!("cancelled");
+            }
+            let Some(entry) = b.entries.get(id as usize).copied() else {
+                continue;
+            };
+            if id == 0 || entry.parent == NONE {
+                continue;
+            }
+            let mut parts = Vec::new();
+            let mut cur = id;
+            let mut valid = true;
+            while cur != 0 && cur != NONE {
+                parts.push(cur);
+                let Some(e) = b.entries.get(cur as usize) else {
+                    valid = false;
+                    break;
+                };
+                cur = e.parent;
+            }
+            if !valid {
+                continue;
+            }
+            let mut path = String::with_capacity(96);
+            if b.root == volume_name(b.letter) {
+                if cfg!(windows) {
+                    path.push(b.letter);
+                    path.push(':');
+                } else {
+                    path.push_str(&b.root);
+                }
+            } else {
+                path.push_str(&b.root);
+            }
+            if parts.is_empty() {
+                path.push(SEP);
+            } else {
+                for &part in parts.iter().rev() {
+                    path.push(SEP);
+                    let e = b.entries[part as usize];
+                    if let Some(name) = arena_str(&b.names, e.name_off, e.name_len) {
+                        path.push_str(name);
+                    }
+                }
+            }
+            if let Some(meta) = metadata(&path) {
+                let e = &mut b.entries[id as usize];
+                e.attrs = meta.attrs;
+                if !e.is_dir() {
+                    e.size = meta.size;
+                } else {
+                    e.size = 0;
+                }
+                e.mtime = meta.mtime;
+                e.ctime = meta.ctime;
+                e.atime = meta.atime;
+            }
+        }
+        anyhow::ensure!(!b.full, "the drive has more than 4 GiB of file names");
+
+        // Deletions leave dead slots and old name bytes behind. Compact once they are a
+        // noticeable fraction so a long-running index does not keep growing.
+        let dead = b
+            .entries
+            .iter()
+            .skip(1)
+            .filter(|e| e.parent == NONE)
+            .count();
+        let journal = Some(delta.state);
+        if dead > 1024 && dead.saturating_mul(8) > b.entries.len() {
+            let root = b.entries[0];
+            let mut fresh = VolumeBuilder::new(self.letter);
+            fresh.set_root_frn(root.frn);
+            if let Some(entry) = fresh.entries.first_mut() {
+                entry.attrs = root.attrs;
+                entry.mtime = root.mtime;
+                entry.ctime = root.ctime;
+                entry.atime = root.atime;
+            }
+            let mut map = vec![NONE; b.entries.len()];
+            map[0] = 0;
+            let mut next = 1u32;
+            for (i, e) in b.entries.iter().enumerate().skip(1) {
+                if e.parent != NONE {
+                    map[i] = next;
+                    next += 1;
+                }
+            }
+            for e in b.entries.iter().skip(1) {
+                if e.parent == NONE {
+                    continue;
+                }
+                let parent = map.get(e.parent as usize).copied().unwrap_or(NONE);
+                anyhow::ensure!(parent != NONE, "bad parent id");
+                let name = arena_str(&b.names, e.name_off, e.name_len).unwrap_or("?");
+                fresh.push_record(
+                    name, parent, e.attrs, e.size, e.mtime, e.ctime, e.atime, e.frn,
+                );
+            }
+            fresh.set_journal(journal);
+            anyhow::ensure!(
+                fresh.check_capacity().is_ok(),
+                "the drive's names are too long"
+            );
+            return Ok(fresh.finish(Source::Mft, start.elapsed()));
+        }
+
+        b.set_journal(journal);
+        Ok(b.finish(Source::Mft, start.elapsed()))
     }
 }
 
@@ -729,14 +1171,14 @@ where
 
 // ─── Disk cache ─────────────────────────────────────────────────────────────
 
-const CACHE_MAGIC: &[u8; 8] = b"FFSIDX\0\x03";
+const CACHE_MAGIC: &[u8; 8] = b"FFSIDX\0\x04";
 /// Largest cache file that is read: about 40 million entries at roughly 100 bytes each.
 const MAX_CACHE_BYTES: u64 = 4 << 30;
 /// Most entries a cache may hold, the NTFS reader's record limit. The file size alone allowed
 /// over 100 million, whose parsed tables and checks need well over 12 GiB.
 const MAX_CACHE_ENTRIES: usize = 64 << 20;
 /// Serialized size of one [`Entry`].
-const ENTRY_BYTES: usize = 52;
+const ENTRY_BYTES: usize = 60;
 
 /// `%LOCALAPPDATA%\H-DesktopSearch` on Windows, `~/Library/Caches/H-DesktopSearch` on macOS, elsewhere
 /// `$XDG_CACHE_HOME/h-desktop-search`, by default `~/.cache/h-desktop-search`, rather than the shared temporary
@@ -899,6 +1341,9 @@ impl VolumeIndex {
             w.write_all(&[matches!(self.source, Source::Mft) as u8])?;
             w.write_all(&self.built_secs().to_le_bytes())?;
             w.write_all(&(self.build_time.as_millis() as u64).to_le_bytes())?;
+            let journal = self.journal.unwrap_or_default();
+            w.write_all(&journal.id.to_le_bytes())?;
+            w.write_all(&journal.next_usn.to_le_bytes())?;
             for arena in [&self.names, &self.lower] {
                 w.write_all(&(arena.len() as u64).to_le_bytes())?;
                 w.write_all(arena.as_bytes())?;
@@ -915,6 +1360,7 @@ impl VolumeIndex {
                 w.write_all(&e.mtime.to_le_bytes())?;
                 w.write_all(&e.ctime.to_le_bytes())?;
                 w.write_all(&e.atime.to_le_bytes())?;
+                w.write_all(&e.frn.to_le_bytes())?;
             }
             for order in [&self.by_name, &self.by_path, &self.by_size, &self.by_date] {
                 w.write_all(&(order.len() as u64).to_le_bytes())?;
@@ -968,6 +1414,19 @@ impl VolumeIndex {
             .checked_add(Duration::from_secs(r.u64()?))
             .ok_or_else(|| invalid("bad build timestamp"))?;
         let build_time = Duration::from_millis(r.u64()?);
+        let journal_id = r.u64()?;
+        let next_usn = r.u64()? as i64;
+        let journal = if journal_id == 0 && next_usn == 0 {
+            None
+        } else {
+            if journal_id == 0 || next_usn < 0 {
+                return Err(invalid("bad journal state"));
+            }
+            Some(JournalState {
+                id: journal_id,
+                next_usn,
+            })
+        };
         let names = r.string()?;
         let lower = r.string()?;
 
@@ -995,6 +1454,7 @@ impl VolumeIndex {
                 mtime: r.u64()? as i64,
                 ctime: r.u64()? as i64,
                 atime: r.u64()? as i64,
+                frn: r.u64()?,
             };
             if e.parent != NONE && e.parent as usize >= count {
                 return Err(invalid("bad parent id"));
@@ -1053,6 +1513,7 @@ impl VolumeIndex {
             source,
             built_at,
             build_time,
+            journal,
             names,
             lower,
             entries,
@@ -1449,6 +1910,31 @@ pub mod tests {
         assert_eq!(loaded.entry(main).size, 300);
     }
 
+    /// The v4 cache keeps each entry's NTFS file reference and the volume's USN journal
+    /// checkpoint, so a later refresh can patch the index instead of reading the whole MFT.
+    #[test]
+    fn cache_round_trips_journal_state_and_file_references() {
+        let mut b = VolumeBuilder::new('C');
+        b.set_root_frn(5);
+        b.set_journal(Some(JournalState {
+            id: 0xABCD,
+            next_usn: 4242,
+        }));
+        b.push_record("a.txt", 0, 0, 7, 10, 20, 30, 0x1234);
+        let v = b.finish(Source::Mft, Duration::ZERO);
+        let loaded = VolumeIndex::from_bytes(cache_bytes(&v), 'C').unwrap();
+        assert_eq!(
+            loaded.journal,
+            Some(JournalState {
+                id: 0xABCD,
+                next_usn: 4242
+            })
+        );
+        assert_eq!(loaded.entry(0).frn, 5);
+        assert_eq!(loaded.entry(1).frn, 0x1234);
+        assert_eq!(loaded.name(1), "a.txt");
+    }
+
     fn cache_bytes(v: &VolumeIndex) -> Vec<u8> {
         // Tests run in parallel, so every call gets its own file.
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -1575,7 +2061,7 @@ pub mod tests {
         b.push("ab", 0, 0, 1, 0);
         let v = b.finish(Source::Walk, Duration::ZERO);
         // The lower arena holds the root's name (`c:`, or `/`), then `ab`.
-        let ab_at = 8 + 4 + 1 + 8 + 8 + (8 + v.names.len()) + 8 + v.lower.len() - 2;
+        let ab_at = 8 + 4 + 1 + 8 + 8 + 16 + (8 + v.names.len()) + 8 + v.lower.len() - 2;
         let mut bytes = cache_bytes(&v);
         assert_eq!(&bytes[ab_at..ab_at + 2], b"ab");
         bytes[ab_at + 1] = b'/';
@@ -1609,7 +2095,7 @@ pub mod tests {
     fn unsorted_cache_orders_are_rejected() {
         let v = sample();
         let good = cache_bytes(&v);
-        let entries_at = 8 + 4 + 1 + 8 + 8 + (8 + v.names.len()) + (8 + v.lower.len()) + 8;
+        let entries_at = 8 + 4 + 1 + 8 + 8 + 16 + (8 + v.names.len()) + (8 + v.lower.len()) + 8;
         let orders_at = entries_at + v.entries.len() * ENTRY_BYTES;
         let listed = v.len();
         for (k, label) in ["name", "path", "size", "date"].iter().enumerate() {
@@ -1648,7 +2134,7 @@ pub mod tests {
     #[test]
     fn caches_with_too_many_entries_are_rejected() {
         let v = sample();
-        let count_at = 8 + 4 + 1 + 8 + 8 + (8 + v.names.len()) + (8 + v.lower.len());
+        let count_at = 8 + 4 + 1 + 8 + 8 + 16 + (8 + v.names.len()) + (8 + v.lower.len());
         let mut bytes = cache_bytes(&v);
         assert_eq!(
             bytes[count_at..count_at + 8],
@@ -1674,7 +2160,7 @@ pub mod tests {
     fn malformed_caches_are_rejected() {
         let v = sample();
         let good = cache_bytes(&v);
-        let entries_at = 8 + 4 + 1 + 8 + 8 + (8 + v.names.len()) + (8 + v.lower.len()) + 8;
+        let entries_at = 8 + 4 + 1 + 8 + 8 + 16 + (8 + v.names.len()) + (8 + v.lower.len()) + 8;
         let entry = |i: usize| entries_at + i * ENTRY_BYTES;
         let orders_at = entry(v.entries.len());
         let patch = |at: usize, value: u32| {

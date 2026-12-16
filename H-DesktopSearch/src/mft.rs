@@ -85,6 +85,9 @@ pub fn read_volume(
         .read(true)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .open(format!(r"\\.\{letter}:"))?;
+    // Record the journal position before reading the MFT. Changes made while the table is read
+    // are replayed next time, so the checkpoint can never be ahead of the index.
+    let journal = crate::usn::query_journal_handle(&volume).ok();
     let info = volume_data(&volume)?;
 
     let geometry = || anyhow::anyhow!("unsupported NTFS geometry");
@@ -144,7 +147,7 @@ pub fn read_volume(
         &mut read,
     )?;
 
-    build(letter, &recs, &names, &links, start)
+    build_with_journal(letter, &recs, &names, &links, start, journal)
 }
 
 #[cfg(not(windows))]
@@ -770,12 +773,24 @@ fn runs_cover_records(
 }
 
 /// Keeps records reachable from the root through valid parents and turns them into an index.
+#[cfg(test)]
 fn build(
     letter: char,
     recs: &[Rec],
     names: &str,
     links: &[Link],
     start: Instant,
+) -> anyhow::Result<VolumeIndex> {
+    build_with_journal(letter, recs, names, links, start, None)
+}
+
+fn build_with_journal(
+    letter: char,
+    recs: &[Rec],
+    names: &str,
+    links: &[Link],
+    start: Instant,
+    journal: Option<crate::index::JournalState>,
 ) -> anyhow::Result<VolumeIndex> {
     const UNKNOWN: u8 = 0;
     const VALID: u8 = 1;
@@ -835,8 +850,11 @@ fn build(
     // Bit 0x10000000 in $STANDARD_INFORMATION marks directories but is not a Win32 attribute.
     let attrs_of = |r: &Rec| (r.attrs & 0x0FFF_FFFF) | if r.is_dir { ATTR_DIRECTORY } else { 0 };
 
+    let frn_of = |record: usize| ((recs[record].seq as u64) << 48) | record as u64;
     let mut builder = VolumeBuilder::new(letter);
     builder.reserve(next as usize + links.len());
+    builder.set_root_frn(frn_of(ROOT_RECORD));
+    builder.set_journal(journal);
     for i in 0..n {
         if ids[i] == NONE || i == ROOT_RECORD {
             continue;
@@ -844,7 +862,7 @@ fn build(
         let r = &recs[i];
         let size = if r.is_dir { 0 } else { r.size };
         // Valid records have a valid parent.
-        builder.push_times(
+        builder.push_record(
             name_at(r.name_off, r.name_len),
             ids[(r.parent & REF_MASK) as usize],
             attrs_of(r),
@@ -852,6 +870,7 @@ fn build(
             r.mtime,
             r.ctime,
             r.atime,
+            frn_of(i),
         );
     }
     // Further hard links of indexed files, under folders that are indexed too. Pushed after
@@ -864,7 +883,7 @@ fn build(
         let Some(&parent_id) = ids.get(parent).filter(|&&id| id != NONE) else {
             continue;
         };
-        builder.push_times(
+        builder.push_record(
             name_at(l.name_off, l.name_len),
             parent_id,
             attrs_of(r),
@@ -872,6 +891,7 @@ fn build(
             r.mtime,
             r.ctime,
             r.atime,
+            frn_of(l.frn),
         );
     }
     builder.check_capacity()?;

@@ -1,5 +1,6 @@
 //! Discovers drives and keeps one [`VolumeIndex`] per drive up to date in the background:
-//! load the on-disk cache first (instant), then rebuild via the MFT (admin) or a folder walk.
+//! load the on-disk cache first (instant), then patch it from the NTFS USN journal or rebuild via
+//! the MFT (admin) or a folder walk.
 
 use crate::index::{Source, VolumeIndex, cache_path};
 use crate::mft_helper::MftHelper;
@@ -66,10 +67,23 @@ pub enum IndexEvent {
     Ready(Arc<VolumeIndex>),
 }
 
+/// How a job starts: a normal start may load the cache and rebuild fully, while a periodic
+/// incremental refresh only patches the live MFT index through the USN journal.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RefreshMode {
+    Normal,
+    Incremental,
+}
+
+type Latest = Arc<Mutex<BTreeMap<char, Arc<VolumeIndex>>>>;
+
 pub struct Indexer {
     pub status: Arc<Mutex<BTreeMap<char, VolumeStatus>>>,
     pub events: Receiver<IndexEvent>,
     tx: Sender<IndexEvent>,
+    /// Latest published index per drive, kept so incremental refreshes can patch it directly
+    /// without re-reading the disk cache.
+    latest: Latest,
     /// Cancel flag of the running job for each drive.
     cancels: BTreeMap<char, Arc<AtomicBool>>,
     /// The window itself runs as administrator (started that way): the MFT is read in-process.
@@ -88,6 +102,7 @@ impl Indexer {
             status: Arc::new(Mutex::new(BTreeMap::new())),
             events: rx,
             tx,
+            latest: Arc::new(Mutex::new(BTreeMap::new())),
             cancels: BTreeMap::new(),
             elevated: is_elevated(),
             helper: None,
@@ -127,18 +142,66 @@ impl Indexer {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&letter);
+        self.latest
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&letter);
     }
 
     /// (Re)indexes `drives`, cancelling any job already running for them. Cached indexes younger
     /// than `max_age` are used as-is unless `force`.
     pub fn start(&mut self, drives: Vec<Drive>, max_age: Duration, force: bool) {
+        self.start_with(drives, max_age, force, RefreshMode::Normal);
+    }
+
+    /// Low-impact background refresh: asks each ready NTFS MFT index's USN journal for changes
+    /// since its checkpoint and patches the index in memory. Drives that have no MFT index with
+    /// a journal checkpoint, extra folders, non-NTFS volumes and skipped-folder scans are left
+    /// alone; if the journal is missing or wrapped the job falls back to a full MFT rebuild.
+    pub fn refresh_incremental(&mut self, drives: Vec<Drive>) {
+        if !self.fast_indexing() || self.has_exclusions() {
+            return;
+        }
+        self.start_with(drives, Duration::ZERO, false, RefreshMode::Incremental);
+    }
+
+    fn start_with(
+        &mut self,
+        drives: Vec<Drive>,
+        max_age: Duration,
+        force: bool,
+        mode: RefreshMode,
+    ) {
         let mut status = self.status.lock().unwrap_or_else(|e| e.into_inner());
         for drive in drives {
+            if mode == RefreshMode::Incremental {
+                if drive.is_extra() || !drive.is_ntfs() {
+                    continue;
+                }
+                let ready = status
+                    .get(&drive.letter)
+                    .is_some_and(|s| matches!(s.phase, Phase::Ready) && !s.refreshing);
+                let patchable = self
+                    .latest
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&drive.letter)
+                    .is_some_and(|v| v.source == Source::Mft && v.journal.is_some());
+                if !ready || !patchable {
+                    continue;
+                }
+            }
             let cancel = Arc::new(AtomicBool::new(false));
             if let Some(old) = self.cancels.insert(drive.letter, Arc::clone(&cancel)) {
                 old.store(true, Ordering::Relaxed);
             }
             let previous = status.get(&drive.letter).cloned();
+            let existing = self
+                .latest
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&drive.letter)
+                .cloned();
             let st = VolumeStatus {
                 drive: drive.clone(),
                 phase: if previous
@@ -176,6 +239,9 @@ impl Indexer {
                 max_age,
                 force,
                 has_index: previous.is_some_and(|p| matches!(p.phase, Phase::Ready)),
+                latest: Arc::clone(&self.latest),
+                mode,
+                existing,
             };
             let letter = job.drive.letter;
             if let Err(e) = std::thread::Builder::new()
@@ -213,6 +279,10 @@ struct Job {
     force: bool,
     /// The UI already holds an index for this drive (from an earlier pass).
     has_index: bool,
+    latest: Latest,
+    mode: RefreshMode,
+    /// Latest published index from an earlier pass, when there is one.
+    existing: Option<Arc<VolumeIndex>>,
 }
 
 impl Job {
@@ -231,12 +301,17 @@ impl Job {
         (self.notify)();
     }
 
-    fn publish(&self, v: VolumeIndex) {
+    fn publish(&self, v: VolumeIndex) -> Option<Arc<VolumeIndex>> {
         let (entries, source, built_at, build_time) = (v.len(), v.source, v.built_at, v.build_time);
         if self.cancel.load(Ordering::Relaxed) {
-            return;
+            return None;
         }
-        let _ = self.tx.send(IndexEvent::Ready(Arc::new(v)));
+        let arc = Arc::new(v);
+        self.latest
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(self.drive.letter, Arc::clone(&arc));
+        let _ = self.tx.send(IndexEvent::Ready(Arc::clone(&arc)));
         self.update(|s| {
             s.phase = Phase::Ready;
             s.entries = entries;
@@ -244,12 +319,14 @@ impl Job {
             s.built_at = Some(built_at);
             s.build_time = Some(build_time);
         });
+        Some(arc)
     }
 
     fn run(self) {
         let letter = self.drive.letter;
         let is_extra = self.drive.is_extra();
         let mut have_index = self.has_index;
+        let mut current = self.existing.clone();
         let mut fresh = false;
 
         if !self.has_index
@@ -259,7 +336,9 @@ impl Job {
         {
             let age = cached.built_at.elapsed().unwrap_or(Duration::MAX);
             fresh = age < self.max_age;
-            self.publish(cached);
+            if let Some(arc) = self.publish(cached) {
+                current = Some(arc);
+            }
             have_index = true;
         }
         if fresh && !self.force {
@@ -271,6 +350,84 @@ impl Job {
         // so it is not used while any exclusion is set.
         let use_mft =
             self.drive.is_ntfs() && (self.elevated || helper.is_some()) && self.excluded.is_empty();
+        let can_incremental = !is_extra
+            && self.drive.is_ntfs()
+            && self.excluded.is_empty()
+            && (self.elevated || helper.is_some())
+            && !self.force
+            && current
+                .as_ref()
+                .is_some_and(|v| v.source == Source::Mft && v.journal.is_some());
+        if self.mode == RefreshMode::Incremental && !can_incremental {
+            return;
+        }
+        if can_incremental {
+            let Some(current_index) = current.clone() else {
+                unreachable!("can_incremental implies an existing index");
+            };
+            let state = current_index.journal.expect("journal checked above");
+            let delta_result: anyhow::Result<Option<crate::usn::UsnDelta>> = if self.elevated {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    crate::usn::read_delta(letter, state, &self.progress, &self.total, &self.cancel)
+                }))
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("the USN journal reader panicked")))
+            } else if let Some(h) = helper {
+                h.read_delta(letter, state, &self.progress, &self.total, &self.cancel)
+                    .and_then(|delta| {
+                        anyhow::ensure!(!self.cancel.load(Ordering::Relaxed), "cancelled");
+                        Ok(delta)
+                    })
+            } else {
+                unreachable!("use_mft implies elevation or a helper")
+            };
+            match delta_result {
+                Ok(Some(delta)) => {
+                    if delta.changes.is_empty() && delta.state == state {
+                        return;
+                    }
+                    self.update(|s| {
+                        if have_index {
+                            s.refreshing = true;
+                        } else {
+                            s.phase = Phase::Indexing(Source::Mft);
+                        }
+                    });
+                    let metadata = |path: &str| crate::usn::metadata_for_path(path);
+                    match current_index.apply_usn_delta(&delta, &metadata, &self.cancel) {
+                        Ok(v) => {
+                            let superseded = || self.cancel.load(Ordering::Relaxed);
+                            let cache_error = if is_extra {
+                                None
+                            } else {
+                                v.save_unless(&cache_path(letter), &superseded)
+                                    .err()
+                                    .map(|e| e.to_string())
+                            };
+                            self.publish(v);
+                            self.update(|s| {
+                                s.refreshing = false;
+                                s.cache_error = cache_error;
+                            });
+                            return;
+                        }
+                        Err(_) if self.cancel.load(Ordering::Relaxed) => return,
+                        // A patched index that fails its consistency checks falls back to a full
+                        // rebuild below rather than publishing a broken tree.
+                        Err(_) => {}
+                    }
+                }
+                Ok(None) => {
+                    // Journal missing, recreated or wrapped: rebuild from the MFT below.
+                }
+                Err(e) => {
+                    if self.cancel.load(Ordering::Relaxed) || e.to_string() == "cancelled" {
+                        return;
+                    }
+                    // Unexpected journal read failure: fall back to the full MFT rebuild.
+                }
+            }
+        }
+
         self.update(|s| {
             if have_index {
                 s.refreshing = true;

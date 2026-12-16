@@ -82,6 +82,8 @@ const ACTION_LIMIT: usize = 200_000;
 const MAX_AGE_LIMIT_MINUTES: u64 = 10_080;
 /// How long a status message stays in the status bar.
 const STATUS_DURATION: Duration = Duration::from_secs(6);
+/// How often a running app checks the NTFS USN journal for incremental index updates.
+const INCREMENTAL_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 /// Width below which the header's right-hand buttons use short labels: the theme picker, the
 /// keyboard map and Settings must always fit inside a narrow window.
 const COMPACT_HEADER_WIDTH: f32 = 860.0;
@@ -995,6 +997,8 @@ impl ContentState {
 
 pub struct HDesktopSearchApp {
     indexer: Indexer,
+    /// Next time the idle app asks NTFS journals for incremental updates.
+    next_incremental_refresh: Instant,
     searcher: Searcher,
     drives: Vec<Drive>,
     /// Latest snapshot of all indexed volumes.
@@ -1323,6 +1327,7 @@ impl HDesktopSearchApp {
 
         let mut app = HDesktopSearchApp {
             indexer,
+            next_incremental_refresh: Instant::now() + INCREMENTAL_REFRESH_INTERVAL,
             searcher,
             drives,
             index: Index::default(),
@@ -6406,6 +6411,11 @@ impl HDesktopSearchApp {
             );
         });
         ui.weak(format!("Cache: {}", data_dir().join("index").display()));
+        ui.add_space(4.0);
+        ui.weak(
+            "With Fast NTFS indexing on, an idle window applies NTFS USN journal changes about \
+             every minute instead of rereading the drives in full.",
+        );
     }
     fn help_window(&mut self, ctx: &egui::Context) {
         let mut open = self.show_help;
@@ -7881,6 +7891,14 @@ impl eframe::App for HDesktopSearchApp {
         self.poll_maintenance(ctx);
         self.poll_content();
         self.maybe_start_content();
+        if !self.indexer.is_busy() {
+            if Instant::now() >= self.next_incremental_refresh {
+                self.next_incremental_refresh = Instant::now() + INCREMENTAL_REFRESH_INTERVAL;
+                let drives = self.included_drives();
+                self.indexer.refresh_incremental(drives);
+            }
+            ctx.request_repaint_after(INCREMENTAL_REFRESH_INTERVAL);
+        }
         if self.content.running {
             ctx.request_repaint_after(Duration::from_millis(120));
         }

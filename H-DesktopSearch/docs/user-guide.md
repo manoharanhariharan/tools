@@ -153,6 +153,14 @@ its cache is older than the configured age (default 60 minutes); **File → Refr
 **Home → Rescan** (F5) forces it. Results stay searchable while re-indexing runs. Additional
 folders are not cached: they are walked again on each start.
 
+With **Fast NTFS indexing** on (or when H-DesktopSearch runs as administrator), a stale cache and
+the idle window are refreshed incrementally through the NTFS USN change journal instead of
+rereading the whole drive: about once a minute only files created, renamed/moved, deleted or
+changed since the last checkpoint are patched into the index. If the journal is missing, was
+recreated or wrapped past the checkpoint, or has too many changes, H-DesktopSearch automatically
+falls back to a full MFT rebuild. Folder-scan indexes and additional folders still refresh by
+walking when their cache ages out.
+
 | Mode | When | Speed |
 | --- | --- | --- |
 | **NTFS MFT** | Fast NTFS indexing is on (or H-DesktopSearch runs as administrator), NTFS drive | Reads the master file table directly: seconds per drive |
@@ -166,8 +174,10 @@ helper ends when H-DesktopSearch closes. A folder scan cannot see into folders y
 everything on the volume. A heavily fragmented master file table is read in full too; if its
 layout cannot be read consistently, H-DesktopSearch uses the folder scan instead of a partial index.
 
-The index does not follow changes live: files created or deleted after the last index appear on
-the next re-index.
+Without Fast NTFS indexing the folder-scan index does not follow changes live: files created or
+deleted after the last index appear on the next re-index. With Fast NTFS indexing on, changes are
+applied incrementally from the USN change journal about once a minute without rescanning the
+machine.
 
 ## Search syntax
 
@@ -325,7 +335,7 @@ or forgets them all. They are kept between sessions.
   folders.
 - **Excluded folders** - one folder per line. A folder and everything under it are left out of the
   index. Press **Apply exclusions** to save; the change re-indexes and reflects immediately. You
-  can also right-click a folder result and choose **Exclude folder from index**. While any folder
+  can also right-click a folder result and choose **Skip folder in index**. While any folder
   is excluded, Fast NTFS indexing is disabled and drives are indexed with the folder scan so the
   exclusions are always honored.
 - **External editor** — command line used by Ctrl+E; the file path is appended. The program must

@@ -16,8 +16,9 @@
 | `src/export.rs` | CSV and printable HTML of the result list |
 | `src/rename.rs` | Bulk-rename planning (name-only find/replace, collision and target checks) and execution |
 | `src/index.rs` | `VolumeIndex` data model, builder, sort orders, folder sizes, disk cache |
-| `src/mft.rs` | NTFS master file table reader (administrator) |
-| `src/mft_helper.rs` | The elevated helper process that runs `mft.rs` for the unelevated window, and its pipe protocol |
+| `src/mft.rs` | NTFS master file table reader (administrator), recording the USN journal checkpoint before reading |
+| `src/usn.rs` | NTFS USN change-journal delta reader, record parser/serializer and metadata lookup for incremental updates |
+| `src/mft_helper.rs` | The elevated helper process that runs `mft.rs`/`usn.rs` for the unelevated window, and its pipe protocol |
 | `src/walk.rs` | Parallel directory walk (fallback, no admin) |
 | `src/indexer.rs` | Drive discovery and background (re)indexing per drive |
 | `src/search.rs` | Query language, parallel filtering, cross-drive merge, background searcher |
@@ -31,10 +32,11 @@
 ## Index layout
 
 Each drive is one immutable `VolumeIndex`, shared through `Arc` and swapped atomically when a
-re-index completes. Entries are fixed-size structs (parent id, attributes, size, FILETIME,
-offsets into two string arenas: original names and lowercased names). Entry 0 is the drive root;
-full paths are rebuilt on demand by walking parent ids, so no path strings are stored.
-A `VolumeIndex` also carries its `root` string. For a drive that is the `X:` prefix; for an
+re-index completes. Entries are fixed-size structs (parent id, attributes, size, three FILETIMEs,
+NTFS file reference number for MFT entries, offsets into two string arenas: original names and
+lowercased names). Entry 0 is the drive root; full paths are rebuilt on demand by walking parent
+ids, so no path strings are stored. A `VolumeIndex` also carries its `root` string and, for an
+MFT-built NTFS volume, the USN journal ID and next-USN checkpoint used for incremental refreshes. For a drive that is the `X:` prefix; for an
 additional folder indexed from Settings it is the folder's real path, so paths come out as
 `D:\Projects\tool\main.rs` without a synthetic drive letter. Additional folders are indexed with
 the folder scan, are not cached, and use private-use characters as their volume key (never a
@@ -115,11 +117,26 @@ Folder sizes are the sum of all files below them, propagated up the parent chain
   with the C library (`localtime_r`, `mktime` through `libc`, a dependency outside Windows only),
   so the Date Modified column and `dm:` dates follow `TZ` or `/etc/localtime`.
 - **Indexer** (`indexer.rs`) — one thread per indexed unit (a drive or an additional folder): load
-  the cache and publish it, then rebuild if the cache is missing or too old (MFT for NTFS drives
-  when the helper runs or the window itself is elevated, else walk, with walk as the fallback when
-  the MFT read fails or panics), save the cache and publish again. Additional folders are always
-  walked and never cached, and exclusions force the walk so they are honored.
-  Each unit has its own cancel flag. Progress is exposed through atomics that the status bar reads.
+  the cache and publish it, then patch by USN journal or rebuild if the cache is missing or too
+  old (MFT for NTFS drives when the helper runs or the window itself is elevated, else walk, with
+  walk as the fallback when the MFT read fails or panics), save the cache and publish again. It
+  keeps the latest published `VolumeIndex` per drive so periodic refreshes patch memory directly
+  without rereading the cache. Additional folders are always walked and never cached, and
+  exclusions force the walk so they are honored. Each unit has its own cancel flag. Progress is
+  exposed through atomics that the status bar reads.
+- **USN journal incremental refresh** (`usn.rs`) - when a volume's MFT read starts, it queries the
+  journal (`FSCTL_QUERY_USN_JOURNAL`) to record the journal ID and `NextUsn` checkpoint in the
+  cache, and stores each entry's NTFS file reference number. A stale cached MFT index (on startup,
+  when an elevated window or helper is available) and the idle window's periodic refresh (about
+  once a minute) read only the journal records since that checkpoint (`FSCTL_READ_USN_JOURNAL`,
+  V2 records, capped at 400,000 changes and 512 MiB serialized). The delta patches new files,
+  renames (including moved folders without reattaching children), hard links, deletes (dropping
+  orphaned descendants), attributes and metadata by file reference in memory; metadata for
+  touched paths is refreshed with `symlink_metadata`. Sort orders and folder sizes are recomputed
+  and dead slots are compacted once they exceed an eighth of the table. If the journal ID changed,
+  the checkpoint is older than `FirstUsn`/`LowestValidUsn`, the delta is too large, or the patched
+  index fails consistency checks, the job falls back to a full MFT rebuild. Additional folders,
+  folder-scan indexes and skipped-folder scans do not use the journal.
 - **NTFS helper** (`mft_helper.rs`) — the window never needs administrator rights.
   - **Start.** *Fast NTFS indexing* creates a named pipe with a random name, single instance
     (`FILE_FLAG_FIRST_PIPE_INSTANCE`) and local only, then starts `H-DesktopSearch.exe --mft-helper
@@ -129,23 +146,28 @@ Folder sizes are the sum of all files below them, propagated up the parent chain
     The window checks the client's process id (`GetNamedPipeClientProcessId`) against the
     helper it started; any other client is disconnected and the window keeps waiting. Both sides
     wait up to the same 60 seconds: the helper retries a busy pipe as long as the window waits.
-  - **Serve.** It answers one request at a time ("index drive X") with progress messages and
-    the index in the cache format. It writes no files, reads no settings, starts nothing, and
-    exits when the pipe closes. A progress message that cannot be sent cancels the read in
-    progress. So does a `C` from the window, which it sends after the next progress message once
-    the drive's job is cancelled (superseded); the helper checks for it with `PeekNamedPipe`
-    between progress messages, answers with an error, and skips a `C` that arrives after its reply.
-  - **Check.** The window parses what it receives with `VolumeIndex::from_bytes`, which applies
-    every check a cache file gets. NTFS drives are therefore read one after another. A request
-    that hears nothing from the helper for two minutes (progress arrives every 150 ms) is
-    aborted with `CancelIoEx` and the helper is no longer used.
+  - **Serve.** It answers one request at a time with progress messages: `R` + drive letter for a
+    full index (reply `D` + length + index in cache format), or `U` + drive letter + journal ID +
+    next USN for a journal delta (reply `J` + length + serialized delta, or `N` when no usable
+    delta exists and the window should rebuild from the MFT). It writes no files, reads no
+    settings, starts nothing, and exits when the pipe closes. A progress message that cannot be
+    sent cancels the read in progress. So does a `C` from the window, which it sends after the
+    next progress message once the drive's job is cancelled (superseded); the helper checks for it
+    with `PeekNamedPipe` between progress messages, answers with an error (`E` + length + message),
+    and skips a `C` that arrives after its reply.
+  - **Check.** The window parses what it receives with `VolumeIndex::from_bytes` (every cache
+    check) or `UsnDelta::from_bytes` (bounds, magic, names and journal state), so a malformed
+    payload is rejected. NTFS drives are therefore read one after another. A request that hears
+    nothing from the helper for two minutes (progress arrives every 150 ms) is aborted with
+    `CancelIoEx` and the helper is no longer used.
 
 ## Cache format
 
 `%LOCALAPPDATA%\H-DesktopSearch\index\<letter>.idx` (on Linux `$XDG_CACHE_HOME/h-desktop-search/index/root.idx`,
 by default under `~/.cache`; on macOS `~/Library/Caches/H-DesktopSearch/index/root.idx`), little-endian:
-magic and version, drive letter (`/` on Linux and macOS),
-source, build time, both name arenas, the entry table and the four sort orders.
+magic and version (v4), drive letter (`/` on Linux and macOS),
+source, build time, USN journal ID and next USN (zero for folder-scan/unknown), both name arenas,
+the entry table (60 bytes per entry, including the NTFS file reference) and the four sort orders.
 
 Each save writes and syncs its own staging file, `<letter>.<pid>-<n>.tmp`, created exclusively so
 concurrent saves never share one, and renames it into place, so readers always see a whole
@@ -258,7 +280,7 @@ The header row draws every column with one full-cell click-and-drag target: a cl
 column (all columns have a `SortKey`; extension, attributes, kind, accessed and created are ordered
 after filtering), and dragging a header onto another reorders `column_order`, which is saved
 separately from the visibility bit set. **View → Visible columns → Reset columns** restores the
-default set and order. The entries also store creation and access FILETIMEs (cache format v3) for
+default set and order. The entries also store creation and access FILETIMEs (cache format v4) for
 the new date columns; Owner/Tags/MD5/Permissions are fetched lazily by `src/extras.rs` for visible
 rows. Beyond the table, `ViewMode` selects Standard, Detailed (taller rows) or Thumbnail (a
 virtualised card grid with shell icons), the category tab strip filters the query, and the left

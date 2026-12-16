@@ -23,6 +23,7 @@ mod search;
 mod shell_icons;
 mod theme;
 mod thumbnails;
+mod usn;
 mod util;
 mod walk;
 
