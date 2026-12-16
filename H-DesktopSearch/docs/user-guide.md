@@ -357,9 +357,10 @@ or forgets them all. They are kept between sessions.
   key, like `Alt+Space` or `Ctrl+Shift+K`; the key is a letter, digit, `F1`–`F24`, `Space`, `Tab`,
   `Enter`, `Insert`, `Delete`, `Home`, `End`, `PageUp`, `PageDown` or `` ` ``. Only function keys
   work without Ctrl, Alt or Win; Shift alone does not count, since the hotkey would take capital
-  letters away from every other program. A new hotkey takes effect when you leave the field or
-  close Settings; if what you typed is not a hotkey, closing Settings goes back to the one in
-  effect. Turned off, closing the window exits H-DesktopSearch.
+  letters away from every other program. A new hotkey takes effect when you click **Confirm**;
+  if what you typed is not a hotkey, Confirm keeps the one already in effect. **Cancel**,
+  Esc or the window close button discards every unsaved Settings edit. Turned off, closing the
+  main window exits H-DesktopSearch.
 
 Settings, the window size, sort order, search options, filters, columns, date format, saved
 searches, content-search limits and theme are remembered between sessions.

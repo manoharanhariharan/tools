@@ -201,6 +201,7 @@ fn select_all_text(ctx: &egui::Context, id: egui::Id, text: &str) {
 }
 
 /// What becomes of the text in the settings' hotkey field.
+#[cfg(test)]
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum HotkeyEdit {
     /// The user is still typing.
@@ -221,6 +222,7 @@ enum HotkeyEdit {
 /// Registering again the hotkey that is already registered would lose a press made meanwhile, so
 /// an unchanged hotkey that works is kept. One that does not work is registered again when the
 /// user leaves the field with it, in case whatever held it has let go, but not on every close.
+#[cfg(test)]
 fn hotkey_edit(
     text: &str,
     in_effect: Hotkey,
@@ -237,6 +239,12 @@ fn hotkey_edit(
         Err(_) if settings_closed => HotkeyEdit::Keep,
         Err(e) => HotkeyEdit::Invalid(e),
     }
+}
+
+/// The hotkey applied by Settings **Confirm**: valid field text wins; unfinished or invalid
+/// text falls back to the hotkey already in effect.
+fn hotkey_on_confirm(text: &str, in_effect: Hotkey) -> Hotkey {
+    Hotkey::parse(text).unwrap_or(in_effect)
 }
 
 /// The search options to remember. `Shift+Enter` in the bar switches the main window to the
@@ -737,6 +745,36 @@ struct FolderPathEdit {
     action: FolderAction,
 }
 
+/// The editable fields shown in the Options window, captured when it opens so **Cancel**
+/// (and closing the window) can restore them and discard uncommitted changes.
+#[derive(Clone)]
+struct SettingsSnapshot {
+    theme: ThemeMode,
+    editor: String,
+    folder_rules: Vec<FolderRule>,
+    selected_folder_rule: Option<usize>,
+    browser_flags: u8,
+    schedule_days: u64,
+    max_age_minutes: u64,
+    daily_index_time: String,
+    cloud_max_mb: u64,
+    advanced_flags: u8,
+    categories_to_display: u8,
+    quick_search: bool,
+    hotkey: Hotkey,
+    hotkey_text: String,
+    hotkey_text_error: Option<String>,
+    hotkey_error: Option<String>,
+    content_options: ContentOptions,
+    type_filters: Vec<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsAction {
+    Confirm,
+    Cancel,
+}
+
 /// Applies an edited folder path to the rule table. Editing an existing row rejects a path
 /// already used by another row; a skip action from the result list merges into an existing row
 /// for the same path instead of adding a duplicate.
@@ -1213,6 +1251,8 @@ pub struct HDesktopSearchApp {
     show_settings: bool,
     /// Settings was shown on the last pass, so that closing it, however it happens, is noticed.
     settings_shown: bool,
+    /// Fields as they were when Options opened, restored on Cancel/window close.
+    settings_snapshot: Option<SettingsSnapshot>,
     show_help: bool,
     show_keymap: bool,
     focus_search: bool,
@@ -1498,6 +1538,7 @@ impl HDesktopSearchApp {
             playing_audio: None,
             show_settings: false,
             settings_shown: false,
+            settings_snapshot: None,
             show_help: false,
             show_keymap: false,
             focus_search: true,
@@ -1519,35 +1560,6 @@ impl HDesktopSearchApp {
         match Background::start(self.hotkey, ctx.clone(), Arc::clone(&self.bar_signals)) {
             Ok(background) => self.background = Some(background),
             Err(e) => self.hotkey_error = Some(format!("Quick search is not available: {e}")),
-        }
-    }
-
-    /// Settles the hotkey field once it has lost the focus or Settings has closed.
-    fn apply_hotkey_text(&mut self, lost_focus: bool, settings_closed: bool) {
-        let works = self.hotkey_error.is_none();
-        match hotkey_edit(
-            &self.hotkey_text,
-            self.hotkey,
-            works,
-            lost_focus,
-            settings_closed,
-        ) {
-            HotkeyEdit::Wait => {}
-            HotkeyEdit::Keep => {
-                self.hotkey_text = self.hotkey.to_string();
-                self.hotkey_text_error = None;
-            }
-            HotkeyEdit::Apply(hotkey) => {
-                self.hotkey = hotkey;
-                self.hotkey_text = hotkey.to_string();
-                self.hotkey_text_error = None;
-                // Without the background thread, the error says why that is not running.
-                if let Some(background) = &self.background {
-                    self.hotkey_error = None;
-                    background.set_hotkey(hotkey);
-                }
-            }
-            HotkeyEdit::Invalid(e) => self.hotkey_text_error = Some(e),
         }
     }
 
@@ -3015,7 +3027,9 @@ impl HDesktopSearchApp {
                 self.show_keymap = false;
             } else if self.show_help || self.show_settings {
                 self.show_help = false;
-                self.show_settings = false;
+                if self.show_settings {
+                    self.cancel_settings(ctx);
+                }
             } else if !self.content_query.is_empty() {
                 self.content_query.clear();
                 self.content.clear();
@@ -4968,12 +4982,14 @@ impl HDesktopSearchApp {
                 Outcome::Applied(types) => {
                     let count = types.len();
                     self.type_filters = types;
-                    self.submit_search();
-                    self.set_status(if count == 0 {
-                        "Showing every file type".to_string()
-                    } else {
-                        format!("Showing {count} file type(s)")
-                    });
+                    if !self.show_settings {
+                        self.submit_search();
+                        self.set_status(if count == 0 {
+                            "Showing every file type".to_string()
+                        } else {
+                            format!("Showing {count} file type(s)")
+                        });
+                    }
                 }
                 Outcome::Cancelled => {}
             }
@@ -5000,9 +5016,11 @@ impl HDesktopSearchApp {
                                 priority: false,
                             });
                         }
-                        let mut folders = self.extra_folders.clone();
-                        folders.push(path);
-                        self.set_extra_folders(folders);
+                        if !self.show_settings {
+                            let mut folders = self.extra_folders.clone();
+                            folders.push(path);
+                            self.set_extra_folders(folders);
+                        }
                     } else {
                         self.set_status(format!("Not a folder: {}", path.display()));
                     }
@@ -5039,8 +5057,18 @@ impl HDesktopSearchApp {
                                 .unwrap_or_default();
                             if index.is_some() {
                                 self.selected_folder_rule = Some(saved_index);
-                                self.apply_folder_rules();
-                                self.set_status(format!("Saved folder path: {}", path.display()));
+                                if self.show_settings {
+                                    self.set_status(format!(
+                                        "Folder path updated; click Confirm to apply: {}",
+                                        path.display()
+                                    ));
+                                } else {
+                                    self.apply_folder_rules();
+                                    self.set_status(format!(
+                                        "Saved folder path: {}",
+                                        path.display()
+                                    ));
+                                }
                             } else {
                                 // The result-list skip action mirrors the old immediate
                                 // exclusion behavior: exclude just the saved path and
@@ -5767,34 +5795,171 @@ impl HDesktopSearchApp {
         }
     }
 
+    fn snapshot_settings(&self) -> SettingsSnapshot {
+        SettingsSnapshot {
+            theme: self.theme,
+            editor: self.editor.clone(),
+            folder_rules: self.folder_rules.clone(),
+            selected_folder_rule: self.selected_folder_rule,
+            browser_flags: self.browser_flags,
+            schedule_days: self.schedule_days,
+            max_age_minutes: self.max_age_minutes,
+            daily_index_time: self.daily_index_time.clone(),
+            cloud_max_mb: self.cloud_max_mb,
+            advanced_flags: self.advanced_flags,
+            categories_to_display: self.categories_to_display,
+            quick_search: self.quick_search,
+            hotkey: self.hotkey,
+            hotkey_text: self.hotkey_text.clone(),
+            hotkey_text_error: self.hotkey_text_error.clone(),
+            hotkey_error: self.hotkey_error.clone(),
+            content_options: self.content_options,
+            type_filters: self.type_filters.clone(),
+        }
+    }
+
+    fn restore_settings(&mut self, snapshot: SettingsSnapshot) {
+        self.theme = snapshot.theme;
+        self.editor = snapshot.editor;
+        self.folder_rules = snapshot.folder_rules;
+        self.selected_folder_rule = snapshot.selected_folder_rule;
+        self.browser_flags = snapshot.browser_flags;
+        self.schedule_days = snapshot.schedule_days;
+        self.max_age_minutes = snapshot.max_age_minutes;
+        self.daily_index_time = snapshot.daily_index_time;
+        self.cloud_max_mb = snapshot.cloud_max_mb;
+        self.advanced_flags = snapshot.advanced_flags;
+        self.categories_to_display = snapshot.categories_to_display;
+        self.quick_search = snapshot.quick_search;
+        self.hotkey = snapshot.hotkey;
+        self.hotkey_text = snapshot.hotkey_text;
+        self.hotkey_text_error = snapshot.hotkey_text_error;
+        self.hotkey_error = snapshot.hotkey_error;
+        self.content_options = snapshot.content_options;
+        self.type_filters = snapshot.type_filters;
+    }
+
+    /// Discards everything edited since Options opened and closes it.
+    fn cancel_settings(&mut self, ctx: &egui::Context) {
+        if let Some(snapshot) = self.settings_snapshot.take() {
+            self.restore_settings(snapshot);
+            // In case a theme pick was previewed, put the old palette back.
+            theme::set_mode(self.theme);
+            theme::apply_visuals(ctx);
+            ctx.request_repaint();
+            self.close_dialogs();
+        }
+        self.show_settings = false;
+        self.settings_shown = false;
+    }
+
+    /// Saves the Options edits, applies any deferred side effects and closes the window.
+    /// Returns `false` when an action failed and the window must stay open for correction.
+    fn confirm_settings(&mut self, ctx: &egui::Context) -> bool {
+        let Some(mut snapshot) = self.settings_snapshot.clone() else {
+            self.show_settings = false;
+            self.settings_shown = false;
+            return true;
+        };
+        let old_start_with_windows = snapshot.advanced_flags & 1 != 0;
+        let new_start_with_windows = self.advanced_flags & 1 != 0;
+        if old_start_with_windows != new_start_with_windows {
+            if let Err(error) = set_start_with_windows(new_start_with_windows) {
+                if new_start_with_windows {
+                    self.advanced_flags &= !1;
+                } else {
+                    self.advanced_flags |= 1;
+                }
+                self.set_status(format!("Startup setting failed: {error}"));
+                return false;
+            }
+            if new_start_with_windows {
+                snapshot.advanced_flags |= 1;
+            } else {
+                snapshot.advanced_flags &= !1;
+            }
+            self.settings_snapshot = Some(snapshot.clone());
+        }
+        // A valid typed hotkey becomes active; an unfinished/invalid field falls back to the
+        // hotkey in effect, as closing the old live Settings window did.
+        let hotkey = hotkey_on_confirm(&self.hotkey_text, self.hotkey);
+        self.hotkey = hotkey;
+        self.hotkey_text = hotkey.to_string();
+        self.hotkey_text_error = None;
+        if !self.quick_search {
+            self.background = None;
+            self.hotkey_error = None;
+        } else if self.background.is_none() {
+            self.hotkey_error = None;
+            self.start_background(ctx);
+            if self.background.is_none() {
+                let message = self
+                    .hotkey_error
+                    .clone()
+                    .unwrap_or_else(|| "Quick search is not available".into());
+                self.set_status(message);
+                self.settings_snapshot = Some(snapshot);
+                return false;
+            }
+        } else if self.hotkey != snapshot.hotkey {
+            self.hotkey_error = None;
+            if let Some(background) = &self.background {
+                background.set_hotkey(self.hotkey);
+            }
+        }
+        if self.theme != snapshot.theme {
+            theme::set_mode(self.theme);
+            theme::apply_visuals(ctx);
+            ctx.request_repaint();
+            self.set_status(format!("Theme: {}", self.theme.label()));
+        }
+        if self.folder_rules != snapshot.folder_rules {
+            self.apply_folder_rules();
+        }
+        if self.type_filters != snapshot.type_filters {
+            self.submit_search();
+        }
+        self.settings_snapshot = None;
+        self.show_settings = false;
+        self.settings_shown = false;
+        true
+    }
+
     fn settings_window(&mut self, ctx: &egui::Context) {
         if !self.show_settings {
+            if self.settings_snapshot.is_some() {
+                self.cancel_settings(ctx);
+            }
             self.settings_shown = false;
             return;
         }
+        if self.settings_snapshot.is_none() {
+            self.settings_snapshot = Some(self.snapshot_settings());
+        }
         let mut open = self.show_settings;
-        let mut picked_theme = None;
+        let mut action: Option<SettingsAction> = None;
         let mut clear_cache = false;
         let mut reindex_all = false;
         let mut apply_rules = false;
-        let (mut quick_toggled, mut hotkey_lost_focus) = (false, false);
+        let (mut _quick_toggled, mut hotkey_lost_focus) = (false, false);
         let mut page = self.settings_page;
         let screen = ctx.content_rect();
         let window_size = egui::vec2(
-            (screen.width() - 80.0).clamp(900.0, 1220.0),
-            (screen.height() - 70.0).clamp(600.0, 860.0),
+            (screen.width() - 60.0).clamp(980.0, 1320.0),
+            (screen.height() - 50.0).clamp(640.0, 920.0),
         );
         egui::Window::new("Options")
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
             .default_size(window_size)
-            .min_size([820.0, 560.0])
+            .min_size([920.0, 600.0])
             .show(ctx, |ui| {
+                let footer_height = 42.0;
                 ui.horizontal(|ui| {
                     // The Options sidebar, like the reference's settings window.
                     ui.allocate_ui_with_layout(
-                        egui::vec2(200.0, ui.available_height().max(480.0)),
+                        egui::vec2(200.0, (ui.available_height() - footer_height).max(360.0)),
                         Layout::top_down(Align::LEFT),
                         |ui| {
                             ui.horizontal(|ui| {
@@ -5838,95 +6003,101 @@ impl HDesktopSearchApp {
                                     page = entry;
                                 }
                             }
-                            ui.add_space(8.0);
-                            ui.separator();
-                            ui.weak("Connected sources");
-                            for label in [
-                                "Emails & Organizer",
-                                "Cloud Connections",
-                                "AI",
-                                "Online Help",
-                            ] {
-                                ui.add_enabled(
-                                    false,
-                                    egui::Button::new(RichText::new(label).size(12.5)).frame(false),
-                                );
-                            }
                         },
                     );
                     ui.separator();
                     ui.vertical(|ui| {
                         ui.heading(page.label());
                         ui.separator();
-                        egui::ScrollArea::vertical()
-                            .id_salt("settings_page_scroll")
-                            .auto_shrink(false)
-                            .show(ui, |ui| match page {
-                                SettingsPage::Files => {
-                                    self.settings_files_page(ui, &mut apply_rules);
+                        match page {
+                            SettingsPage::Files => {
+                                self.settings_files_page(ui, &mut apply_rules);
+                            }
+                            SettingsPage::Browsers => self.settings_browsers_page(ui),
+                            SettingsPage::Indexing => {
+                                self.settings_indexing_page(ui, &mut clear_cache, &mut reindex_all);
+                            }
+                            SettingsPage::Advanced => {
+                                self.settings_advanced_page(
+                                    ui,
+                                    &mut _quick_toggled,
+                                    &mut hotkey_lost_focus,
+                                );
+                            }
+                            SettingsPage::Appearance => {
+                                if let Some(mode) = theme::picker(ui, self.theme) {
+                                    self.theme = mode;
                                 }
-                                SettingsPage::Browsers => self.settings_browsers_page(ui),
-                                SettingsPage::Indexing => {
-                                    self.settings_indexing_page(
-                                        ui,
-                                        &mut clear_cache,
-                                        &mut reindex_all,
-                                    );
-                                }
-                                SettingsPage::Advanced => {
-                                    self.settings_advanced_page(
-                                        ui,
-                                        &mut quick_toggled,
-                                        &mut hotkey_lost_focus,
-                                    );
-                                }
-                                SettingsPage::Appearance => {
-                                    if let Some(mode) = theme::picker(ui, self.theme) {
-                                        picked_theme = Some(mode);
-                                    }
-                                    ui.add_space(10.0);
-                                    ui.strong("External editor");
-                                    ui.label(
-                                        "Command used by \"External editor\" and Ctrl+E. The file \
-                                         path is appended.",
-                                    );
-                                    ui.text_edit_singleline(&mut self.editor);
-                                }
-                                SettingsPage::Search => {
-                                    self.settings_search_page(
-                                        ui,
-                                        &mut quick_toggled,
-                                        &mut hotkey_lost_focus,
-                                    );
-                                }
-                            });
+                                ui.add_space(10.0);
+                                ui.strong("External editor");
+                                ui.label(
+                                    "Command used by \"External editor\" and Ctrl+E. The file \
+                                     path is appended.",
+                                );
+                                ui.text_edit_singleline(&mut self.editor);
+                            }
+                            SettingsPage::Search => {
+                                self.settings_search_page(
+                                    ui,
+                                    &mut _quick_toggled,
+                                    &mut hotkey_lost_focus,
+                                );
+                            }
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .button("Confirm")
+                            .on_hover_text("Save these settings and close")
+                            .clicked()
+                        {
+                            action = Some(SettingsAction::Confirm);
+                        }
+                        if ui
+                            .button("Cancel")
+                            .on_hover_text("Discard changes and close")
+                            .clicked()
+                        {
+                            action = Some(SettingsAction::Cancel);
+                        }
                     });
                 });
             });
-        self.show_settings = open;
         self.settings_page = page;
-        if let Some(mode) = picked_theme {
-            self.choose_theme(ctx, mode);
-        }
-        // However Settings closed (its button, Esc), the field went with it without losing focus.
-        let settings_closed = std::mem::replace(&mut self.settings_shown, open) && !open;
-        if quick_toggled {
-            if let Ok(hotkey) = Hotkey::parse(&self.hotkey_text) {
-                self.hotkey = hotkey;
+        let closed_by_x = !open;
+        if action.is_none() && !closed_by_x {
+            if hotkey_lost_focus {
+                match Hotkey::parse(&self.hotkey_text) {
+                    Ok(_) => self.hotkey_text_error = None,
+                    Err(error) => self.hotkey_text_error = Some(error),
+                }
             }
-            self.hotkey_text = self.hotkey.to_string();
-            self.hotkey_text_error = None;
-            self.hotkey_error = None;
-            if self.quick_search {
-                self.start_background(ctx);
-            } else {
-                self.background = None;
+            if apply_rules {
+                self.apply_folder_rules();
+                if let Some(snapshot) = &mut self.settings_snapshot {
+                    snapshot.folder_rules = self.folder_rules.clone();
+                    snapshot.selected_folder_rule = self.selected_folder_rule;
+                }
             }
+            self.show_settings = true;
+            self.settings_shown = true;
         } else {
-            self.apply_hotkey_text(hotkey_lost_focus, settings_closed);
-        }
-        if apply_rules {
-            self.apply_folder_rules();
+            match action {
+                Some(SettingsAction::Confirm) => {
+                    if self.confirm_settings(ctx) {
+                        self.show_settings = false;
+                        self.settings_shown = false;
+                    } else {
+                        self.show_settings = true;
+                        self.settings_shown = true;
+                    }
+                }
+                _ => self.cancel_settings(ctx),
+            }
         }
         if clear_cache {
             match std::fs::remove_dir_all(data_dir().join("index")) {
@@ -5949,7 +6120,6 @@ impl HDesktopSearchApp {
         );
         ui.add_space(4.0);
         let mut selected = self.selected_folder_rule;
-        let mut changed = false;
         let mut remove = None;
         let mut edit_path = None;
         egui::Frame::new()
@@ -6037,7 +6207,6 @@ impl HDesktopSearchApp {
                                             ),
                                         );
                                     });
-                                    let before = rule.action;
                                     let action_text =
                                         RichText::new(rule.action.label()).color(if is_skip {
                                             theme::error()
@@ -6058,16 +6227,8 @@ impl HDesktopSearchApp {
                                                 );
                                             }
                                         });
-                                    if rule.action != before {
-                                        changed = true;
-                                    }
-                                    if ui
-                                        .checkbox(&mut rule.priority, "")
-                                        .on_hover_text("Prefer this folder's results")
-                                        .changed()
-                                    {
-                                        changed = true;
-                                    }
+                                    ui.checkbox(&mut rule.priority, "")
+                                        .on_hover_text("Prefer this folder's results");
                                     ui.end_row();
                                 }
                             });
@@ -6112,7 +6273,6 @@ impl HDesktopSearchApp {
                     FolderAction::Include => FolderAction::Skip,
                     FolderAction::Skip => FolderAction::Include,
                 };
-                changed = true;
             }
             if ui
                 .button("Reset defaults")
@@ -6121,7 +6281,6 @@ impl HDesktopSearchApp {
             {
                 self.folder_rules = default_folder_rules(&self.drives);
                 self.selected_folder_rule = None;
-                changed = true;
             }
             if ui
                 .button("Apply folders")
@@ -6156,10 +6315,6 @@ impl HDesktopSearchApp {
         {
             self.folder_rules.remove(index);
             self.selected_folder_rule = None;
-            changed = true;
-        }
-        if changed {
-            *apply_rules = true;
         }
         if self.indexer.has_exclusions()
             || self
@@ -6363,8 +6518,6 @@ impl HDesktopSearchApp {
         ui.horizontal(|ui| {
             if ui.button("Reset file types").clicked() {
                 self.type_filters.clear();
-                self.submit_search();
-                self.set_status("File-type filter cleared");
             }
             if ui
                 .button("Choose file types…")
@@ -6387,15 +6540,10 @@ impl HDesktopSearchApp {
             )
             .changed()
         {
-            match set_start_with_windows(start_with_windows) {
-                Ok(()) => {
-                    if start_with_windows {
-                        flags |= 1 << 0;
-                    } else {
-                        flags &= !(1 << 0);
-                    }
-                }
-                Err(error) => self.set_status(format!("Startup setting failed: {error}")),
+            if start_with_windows {
+                flags |= 1 << 0;
+            } else {
+                flags &= !(1 << 0);
             }
         }
         if cfg!(windows) {
@@ -8251,6 +8399,15 @@ mod tests {
             hotkey_edit("Alt+Space", alt_space, true, false, true),
             HotkeyEdit::Keep
         );
+    }
+
+    #[test]
+    fn confirming_settings_applies_a_valid_hotkey_and_keeps_the_old_one_for_invalid_text() {
+        let old = Hotkey::parse("Alt+Space").unwrap();
+        let new = Hotkey::parse("Ctrl+K").unwrap();
+        assert_eq!(hotkey_on_confirm("Ctrl+K", old), new);
+        assert_eq!(hotkey_on_confirm("not-a-hotkey", old), old);
+        assert_eq!(hotkey_on_confirm("Ctrl+", old), old);
     }
 
     #[test]

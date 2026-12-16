@@ -111,6 +111,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The Options window no longer has an outer page scrollbar: the window is sized to the available
+  screen area, pages fit directly in the window, and the unused sidebar footer labels
+  (Connected sources, Emails & Organizer, Cloud Connections, AI, Online Help) are removed.
+- Settings now has global **Confirm** and **Cancel** buttons at the bottom. Confirm saves all
+  edits, applies deferred changes (theme, hotkey/quick search, startup registration, folder rules,
+  file types) and closes the window; Cancel, Esc or the window close button restores the settings
+  captured when Options opened and discards uncommitted edits.
 - Ribbon icons are multi-coloured (golden folders and stars, white pages with coloured document
   marks, green refresh, orange sizes, red delete, …) instead of one accent-coloured outline set,
   matching the reference's colourful toolbar look.
