@@ -1616,7 +1616,7 @@ impl HDesktopSearchApp {
             ui.set_width(440.0);
             ui.heading("H-DesktopSearch keeps running");
             ui.label(format!(
-                "Closing the window keeps H-DesktopSearch in the notification area, so {} can open quick search from anywhere.",
+                "Closing the window keeps H-DesktopSearch in the notification area, so {} can open quick search from anywhere and double-tapping Ctrl brings this window back.",
                 self.hotkey
             ));
             if let Some(err) = &self.hotkey_error {
@@ -6659,6 +6659,10 @@ impl HDesktopSearchApp {
             {
                 ui.colored_label(ui.visuals().error_fg_color, err);
             }
+            ui.weak(
+                "Double-tap Ctrl while H-DesktopSearch is running in the tray to bring the \
+                 main window forward.",
+            );
             ui.add_space(10.0);
         }
         ui.strong("Content search");
@@ -6760,6 +6764,10 @@ impl HDesktopSearchApp {
                         ("F5", "Re-index everything"),
                         ("Ctrl+,", "open settings"),
                         ("? / Ctrl+/", "keyboard map"),
+                        (
+                            "Double Ctrl",
+                            "bring the main window forward while running in the tray",
+                        ),
                     ];
                     egui::Grid::new("keys")
                         .striped(true)

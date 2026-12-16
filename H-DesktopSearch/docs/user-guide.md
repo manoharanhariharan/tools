@@ -111,6 +111,10 @@ the matched text highlighted, and a progress line while files are read.
 
 ## Quick search bar
 
+While the tray/background is running, **double-tap Ctrl** anywhere in Windows to bring the main
+H-DesktopSearch window forward. A held Ctrl, a Ctrl combination such as `Ctrl+C`, or another key
+pressed between taps does not trigger it.
+
 Press **Alt+Space** anywhere in Windows to open a small search box in the middle of the screen you
 are working on. It takes the same search syntax as the main window, and shows the best eight
 results: names that match what you typed most closely come first, and programs and shortcuts before

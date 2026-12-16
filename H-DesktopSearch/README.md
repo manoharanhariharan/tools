@@ -35,6 +35,8 @@ filters millions of entries on every keystroke.
 - **Content search.** A second box searches inside the files of the current results and lists every
   matching line in a right-hand pane, with the matched text highlighted. Reads UTF-8 and UTF-16,
   skips binaries and cloud placeholders, and stays bounded and cancellable.
+- **Quick return from the tray.** With Quick search on, H-DesktopSearch keeps running in the
+  notification area; double-tap **Ctrl** anywhere in Windows to bring the main window forward.
 - **Fast NTFS indexing (Windows).** Turn on **Fast NTFS indexing** and a small elevated helper
   reads each drive's master file table directly, indexing a drive in seconds. The main window never
   needs administrator rights; without the helper, H-DesktopSearch uses a parallel folder scan.

@@ -10,6 +10,81 @@
 
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+/// Maximum gap between the two clean Ctrl taps that bring the main window forward.
+const DOUBLE_CTRL_INTERVAL: Duration = Duration::from_millis(400);
+
+/// Recognizes a clean double-tap of Ctrl (press/release, then press again within the interval).
+///
+/// Other keys pressed while Ctrl is held make that tap dirty (`Ctrl+C`), and any other key
+/// pressed between taps clears the pending tap, so normal shortcuts never bring the window up.
+#[derive(Debug)]
+struct DoubleCtrlTap {
+    interval: Duration,
+    ctrl_down: bool,
+    ctrl_dirty: bool,
+    fired: bool,
+    last_release: Option<Instant>,
+}
+
+impl DoubleCtrlTap {
+    fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            ctrl_down: false,
+            ctrl_dirty: false,
+            fired: false,
+            last_release: None,
+        }
+    }
+
+    fn is_ctrl(vk: u32) -> bool {
+        matches!(vk, 0x11 | 0xA2 | 0xA3)
+    }
+
+    /// Takes one keyboard event. Returns `true` when this key-down completes a double Ctrl.
+    fn key(&mut self, vk: u32, down: bool, now: Instant) -> bool {
+        if Self::is_ctrl(vk) {
+            if down {
+                if self.ctrl_down {
+                    return false;
+                }
+                self.ctrl_down = true;
+                self.ctrl_dirty = false;
+                if let Some(released) = self.last_release.take()
+                    && now.saturating_duration_since(released) <= self.interval
+                {
+                    self.fired = true;
+                    return true;
+                }
+                self.fired = false;
+                false
+            } else {
+                if !self.ctrl_down {
+                    return false;
+                }
+                self.ctrl_down = false;
+                if self.ctrl_dirty || self.fired {
+                    self.last_release = None;
+                } else {
+                    self.last_release = Some(now);
+                }
+                self.fired = false;
+                self.ctrl_dirty = false;
+                false
+            }
+        } else {
+            if down {
+                self.last_release = None;
+                if self.ctrl_down {
+                    self.ctrl_dirty = true;
+                }
+            }
+            false
+        }
+    }
+}
 
 const MOD_ALT: u32 = 0x1;
 const MOD_CONTROL: u32 = 0x2;
@@ -222,7 +297,7 @@ mod stub {
 
 #[cfg(windows)]
 mod platform {
-    use super::{BarSignals, Event, Hotkey};
+    use super::{BarSignals, DOUBLE_CTRL_INTERVAL, DoubleCtrlTap, Event, Hotkey};
     use crate::quick_bar;
     use crossbeam_channel::{Receiver, Sender, unbounded};
     use eframe::egui;
@@ -231,7 +306,7 @@ mod platform {
     use std::io;
     use std::rc::Rc;
     use std::sync::{Arc, Condvar, Mutex};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow,
@@ -249,16 +324,18 @@ mod platform {
         NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        AllowSetForegroundWindow, AppendMenuW, CW_USEDEFAULT, ChangeWindowMessageFilterEx,
-        CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-        DispatchMessageW, FindWindowExW, GetForegroundWindow, GetMessageW, GetSystemMetrics,
-        GetWindowRect, GetWindowThreadProcessId, HICON, IMAGE_ICON, IsWindowVisible, LR_SHARED,
-        LoadImageW, MF_STRING, MSG, MSGFLT_ALLOW, PostMessageW, PostQuitMessage, RegisterClassW,
+        AllowSetForegroundWindow, AppendMenuW, CW_USEDEFAULT, CallNextHookEx,
+        ChangeWindowMessageFilterEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
+        DestroyWindow, DispatchMessageW, FindWindowExW, GetForegroundWindow, GetMessageW,
+        GetSystemMetrics, GetWindowRect, GetWindowThreadProcessId, HC_ACTION, HHOOK, HICON,
+        IMAGE_ICON, IsWindowVisible, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LR_SHARED, LoadImageW,
+        MF_STRING, MSG, MSGFLT_ALLOW, PostMessageW, PostQuitMessage, RegisterClassW,
         RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SW_HIDE, SW_SHOWNORMAL,
         SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow,
-        SetWindowPos, ShowWindowAsync, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
-        TranslateMessage, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_NULL,
-        WNDCLASSW, WS_OVERLAPPED,
+        SetWindowPos, SetWindowsHookExW, ShowWindowAsync, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+        TrackPopupMenu, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_APP, WM_CLOSE,
+        WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_NULL, WM_SYSKEYDOWN,
+        WM_SYSKEYUP, WNDCLASSW, WS_OVERLAPPED,
     };
 
     const CLASS_NAME: &str = "HDesktopSearchBackgroundWindow";
@@ -292,6 +369,8 @@ mod platform {
         next_hotkey: Arc<Mutex<Option<Hotkey>>>,
         signals: Arc<BarSignals>,
         registered: Cell<bool>,
+        /// Handle of the low-level keyboard hook that detects the double Ctrl gesture.
+        keyboard_hook: Cell<isize>,
         shutdown_cookie: usize,
         ending: Arc<Ending>,
     }
@@ -342,6 +421,82 @@ mod platform {
         /// The `TaskbarCreated` message, apart from the state so that the window procedure can
         /// check every message for it without taking a reference to the state.
         static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
+        /// The double-Ctrl detector lives on this thread's hook callback.
+        static DOUBLE_CTRL_TAP: RefCell<DoubleCtrlTap> =
+            RefCell::new(DoubleCtrlTap::new(DOUBLE_CTRL_INTERVAL));
+        /// The background window to post `WM_SHOW_MAIN` to when double Ctrl fires.
+        static KEYBOARD_TARGET: Cell<isize> = const { Cell::new(0) };
+    }
+
+    /// Installs the low-level keyboard hook that brings the main window forward on double Ctrl.
+    /// A failure leaves the tray and quick-search hotkey working without the gesture.
+    fn install_keyboard_hook(hwnd: HWND) -> isize {
+        // SAFETY: a static hook procedure valid for the process lifetime, installed for all
+        // threads with this executable's module handle. The returned handle is checked and
+        // released in `remove_keyboard_hook`.
+        let hook = unsafe {
+            SetWindowsHookExW(
+                WH_KEYBOARD_LL,
+                Some(keyboard_hook_proc),
+                GetModuleHandleW(std::ptr::null()),
+                0,
+            )
+        };
+        if hook.is_null() {
+            return 0;
+        }
+        KEYBOARD_TARGET.set(hwnd as isize);
+        hook as isize
+    }
+
+    fn remove_keyboard_hook() {
+        with_state(|state| {
+            let hook = state.keyboard_hook.replace(0);
+            if hook != 0 {
+                // SAFETY: the handle was returned by SetWindowsHookExW on this thread and is
+                // removed at most once.
+                unsafe {
+                    UnhookWindowsHookEx(hook as HHOOK);
+                }
+            }
+        });
+        KEYBOARD_TARGET.set(0);
+    }
+
+    /// Low-level keyboard callback. It never blocks normal input: it only feeds key-down/up
+    /// events to the double-Ctrl detector and posts a non-blocking `WM_SHOW_MAIN` to the
+    /// background window when a clean double tap completes.
+    unsafe extern "system" fn keyboard_hook_proc(
+        code: i32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if code == HC_ACTION as i32 && lparam != 0 {
+            let event = wparam as u32;
+            let down = matches!(event, WM_KEYDOWN | WM_SYSKEYDOWN);
+            let up = matches!(event, WM_KEYUP | WM_SYSKEYUP);
+            if down || up {
+                // SAFETY: the hook was called with HC_ACTION, so lparam points to a valid
+                // KBDLLHOOKSTRUCT for the duration of this callback.
+                let info = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
+                if info.flags & LLKHF_INJECTED == 0 {
+                    let fired = DOUBLE_CTRL_TAP
+                        .with(|tap| tap.borrow_mut().key(info.vkCode, down, Instant::now()));
+                    if fired {
+                        let hwnd = KEYBOARD_TARGET.get() as HWND;
+                        if !hwnd.is_null() {
+                            // SAFETY: posting a message to this process's own background window;
+                            // a window that has already gone makes the call fail harmlessly.
+                            unsafe {
+                                PostMessageW(hwnd, WM_SHOW_MAIN, 0, 0);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // SAFETY: passes the original arguments on to the next hook in the chain.
+        unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
     }
 
     /// Runs `f` with the state, holding no borrow of it: Win32 calls made by `f` can re-enter the
@@ -627,6 +782,7 @@ mod platform {
                 // The hotkey goes first and explicitly: removing the icon waits for Explorer, and
                 // the next thread has to be able to register the hotkey even if this one is still
                 // stuck there when it stops waiting.
+                remove_keyboard_hook();
                 // SAFETY: `hwnd` is the window being destroyed, which still exists here.
                 // Unregistering a hotkey that is not registered only fails.
                 unsafe {
@@ -744,10 +900,13 @@ mod platform {
                         next_hotkey: next_hotkey_thread,
                         signals,
                         registered: Cell::new(false),
+                        keyboard_hook: Cell::new(0),
                         shutdown_cookie,
                         ending: Arc::clone(&ending_thread),
                     });
                     STATE.set(Some(Rc::clone(&state)));
+                    let keyboard_hook = install_keyboard_hook(hwnd);
+                    state.keyboard_hook.set(keyboard_hook);
                     // Before waiting for the previous thread, registering the hotkey and adding the
                     // icon: the caller is the UI thread, and adding the icon waits for Explorer, which
                     // can take seconds while the taskbar restarts. The hotkey's outcome is an event.
@@ -769,6 +928,8 @@ mod platform {
                             DispatchMessageW(&msg);
                         }
                     }
+                    // In case the message loop ended without WM_DESTROY, release the hook too.
+                    remove_keyboard_hook();
                     // Before the state goes, which disconnects `events`: an app that sees that drops
                     // `Background`, which must then know that the window has gone.
                     ending_thread.reach(Stage::Ended);
@@ -1020,6 +1181,49 @@ mod tests {
                 open: true
             }
         );
+    }
+
+    #[test]
+    fn double_ctrl_fires_for_two_clean_taps_within_the_interval() {
+        let start = Instant::now();
+        let mut tap = DoubleCtrlTap::new(DOUBLE_CTRL_INTERVAL);
+        // Press, release, press: the second key-down fires.
+        assert!(!tap.key(0xA2, true, start));
+        assert!(!tap.key(0xA2, false, start + Duration::from_millis(40)));
+        assert!(tap.key(0xA2, true, start + Duration::from_millis(120)));
+        // The release after firing does not arm the next single tap.
+        assert!(!tap.key(0xA2, false, start + Duration::from_millis(150)));
+        assert!(!tap.key(0xA2, true, start + Duration::from_millis(200)));
+    }
+
+    #[test]
+    fn double_ctrl_ignores_slow_taps_key_repeats_and_other_keys() {
+        let start = Instant::now();
+        let mut tap = DoubleCtrlTap::new(DOUBLE_CTRL_INTERVAL);
+        // Held key auto-repeat is not a second press.
+        assert!(!tap.key(0xA2, true, start));
+        assert!(!tap.key(0xA2, true, start + Duration::from_millis(20)));
+        assert!(!tap.key(0xA2, false, start + Duration::from_millis(50)));
+        // A slow second press becomes the first tap of a new pair instead.
+        assert!(!tap.key(0xA2, true, start + Duration::from_millis(700)));
+        assert!(!tap.key(0xA2, false, start + Duration::from_millis(720)));
+        assert!(tap.key(0xA2, true, start + Duration::from_millis(800)));
+
+        // Ctrl+C dirties the tap even after Ctrl is released.
+        let mut tap = DoubleCtrlTap::new(DOUBLE_CTRL_INTERVAL);
+        assert!(!tap.key(0xA2, true, start));
+        assert!(!tap.key(0x43, true, start + Duration::from_millis(30)));
+        assert!(!tap.key(0x43, false, start + Duration::from_millis(50)));
+        assert!(!tap.key(0xA2, false, start + Duration::from_millis(70)));
+        assert!(!tap.key(0xA2, true, start + Duration::from_millis(120)));
+
+        // Another key between two taps clears the pending tap.
+        let mut tap = DoubleCtrlTap::new(DOUBLE_CTRL_INTERVAL);
+        assert!(!tap.key(0xA2, true, start));
+        assert!(!tap.key(0xA2, false, start + Duration::from_millis(40)));
+        assert!(!tap.key(0x41, true, start + Duration::from_millis(60)));
+        assert!(!tap.key(0x41, false, start + Duration::from_millis(70)));
+        assert!(!tap.key(0xA2, true, start + Duration::from_millis(100)));
     }
 
     #[test]

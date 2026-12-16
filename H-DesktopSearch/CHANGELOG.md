@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- While H-DesktopSearch runs in the notification area/background (Quick search on), a clean
+  **double-tap of Ctrl** anywhere in Windows brings the main window forward. The low-level
+  keyboard hook ignores held-key repeats, `Ctrl` combinations such as `Ctrl+C`, and other keys
+  typed between taps, only posts a non-blocking show request to the background window, and is
+  removed with the tray icon.
 - Skipped folders can be given an edited path before saving: right-clicking a folder result and
   choosing **Skip folder in index** now opens an editable folder-path dialog with a **Save**
   button (pre-filled with that folder), and the Files settings page has an **Edit path** button
