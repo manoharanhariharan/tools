@@ -1152,6 +1152,7 @@ pub struct HDesktopSearchApp {
     refinements: Vec<Refinement>,
     active_category: CategoryTab,
     category_counts: [usize; 9],
+    playing_audio: Option<PathBuf>,
     show_settings: bool,
     /// Settings was shown on the last pass, so that closing it, however it happens, is noticed.
     settings_shown: bool,
@@ -1435,6 +1436,7 @@ impl HDesktopSearchApp {
                 .collect(),
             active_category: CategoryTab::All,
             category_counts: [0; 9],
+            playing_audio: None,
             show_settings: false,
             settings_shown: false,
             show_help: false,
@@ -2269,9 +2271,23 @@ impl HDesktopSearchApp {
             }
             RowAction::ExcludeFolder => {
                 let mut folders = self.excluded_folders.clone();
-                folders.push(PathBuf::from(&full));
+                let folder = PathBuf::from(&full);
+                folders.push(folder.clone());
+                if !self.folder_rules.iter().any(|rule| rule.path == folder) {
+                    self.folder_rules.push(FolderRule {
+                        path: folder,
+                        action: FolderAction::Skip,
+                        priority: false,
+                    });
+                } else if let Some(rule) = self
+                    .folder_rules
+                    .iter_mut()
+                    .find(|rule| rule.path == folder)
+                {
+                    rule.action = FolderAction::Skip;
+                }
                 self.set_excluded_folders(folders);
-                self.set_status(format!("Excluded folder from index: {full}"));
+                self.set_status(format!("Skipped folder in index: {full}"));
                 Ok(())
             }
             RowAction::Delete | RowAction::Rename | RowAction::CopyPath => unreachable!(),
@@ -4621,8 +4637,16 @@ impl HDesktopSearchApp {
                     let hit = self.hits[i];
                     let v = self.shown.volume(hit.vol);
                     let e = *v.entry(hit.idx);
-                    row.set_selected(self.is_selected(i));
+                    let selected_row = self.is_selected(i);
+                    row.set_selected(selected_row);
                     let dim = e.attrs & (ATTR_HIDDEN | ATTR_SYSTEM) != 0;
+                    let row_text = if selected_row {
+                        theme::on_selection()
+                    } else if dim {
+                        weak
+                    } else {
+                        theme::text()
+                    };
                     let name = v.name(hit.idx);
                     let extra_info: Option<ExtraInfo> = if needs_extras {
                         let path = fs_path(&v.full_path(hit.idx));
@@ -4634,6 +4658,9 @@ impl HDesktopSearchApp {
 
                     for (position, kind) in columns.iter().enumerate() {
                         row.col(|ui| {
+                            // Selected rows use an explicit high-contrast text colour, so the
+                            // selection background never washes the text out.
+                            ui.visuals_mut().override_text_color = Some(row_text);
                             // The same rule as the header's, so each column reads down the list
                             // as one grid line.
                             if position + 1 < columns.len() {
@@ -4651,7 +4678,13 @@ impl HDesktopSearchApp {
                                     );
                                     // Explorer's own icon, so a PDF looks like a PDF and a folder
                                     // looks like a folder; the vector mark is only a fallback.
-                                    let icon_color = if dim { weak } else { theme::accent() };
+                                    let icon_color = if selected_row {
+                                        theme::on_selection()
+                                    } else if dim {
+                                        weak
+                                    } else {
+                                        theme::accent()
+                                    };
                                     paint_shell_icon(
                                         ui,
                                         &mut self.shell_icons,
@@ -4670,7 +4703,13 @@ impl HDesktopSearchApp {
                                 ColumnKind::Folder => {
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new(v.parent_path(hit.idx)).color(weak),
+                                            RichText::new(v.parent_path(hit.idx)).color(
+                                                if selected_row {
+                                                    theme::on_selection()
+                                                } else {
+                                                    weak
+                                                },
+                                            ),
                                         )
                                         .truncate()
                                         .selectable(false),
@@ -4777,7 +4816,7 @@ impl HDesktopSearchApp {
                             ("Properties", RowAction::Properties),
                             ("Bulk rename…", RowAction::Rename),
                             ("Delete", RowAction::Delete),
-                            ("Exclude folder from index", RowAction::ExcludeFolder),
+                            ("Skip folder in index", RowAction::ExcludeFolder),
                         ];
                         for (label, act) in items {
                             if matches!(act, RowAction::EditInline | RowAction::EditExternal)
@@ -4787,7 +4826,12 @@ impl HDesktopSearchApp {
                             {
                                 continue;
                             }
-                            if ui.button(label).clicked() {
+                            let button = if matches!(act, RowAction::ExcludeFolder) {
+                                egui::Button::new(RichText::new(label).color(theme::error()))
+                            } else {
+                                egui::Button::new(label)
+                            };
+                            if ui.add(button).clicked() {
                                 menu_action = Some((i, act));
                                 ui.close();
                             }
@@ -5013,7 +5057,9 @@ impl HDesktopSearchApp {
                                 egui::Align2::CENTER_TOP,
                                 elide_name(name, 21),
                                 egui::FontId::proportional(12.0),
-                                if e.attrs & (ATTR_HIDDEN | ATTR_SYSTEM) != 0 {
+                                if selected {
+                                    theme::on_selection()
+                                } else if e.attrs & (ATTR_HIDDEN | ATTR_SYSTEM) != 0 {
                                     theme::muted()
                                 } else {
                                     theme::text()
@@ -5033,7 +5079,11 @@ impl HDesktopSearchApp {
                                 egui::Align2::CENTER_BOTTOM,
                                 elide_name(&caption, 24),
                                 egui::FontId::proportional(10.5),
-                                theme::muted(),
+                                if selected {
+                                    theme::on_selection()
+                                } else {
+                                    theme::muted()
+                                },
                             );
                             let response = response.on_hover_text(format!(
                                 "{}\n{}",
@@ -5299,6 +5349,16 @@ impl HDesktopSearchApp {
         let mut action = None;
         let (mut begin_edit, mut save, mut force_save, mut cancel, mut reload) =
             (false, false, false, false, false);
+        let media_path = fs_path(&path);
+        let extension = name
+            .rsplit_once('.')
+            .map(|(_, ext)| ext.to_ascii_lowercase())
+            .unwrap_or_default();
+        let is_audio = !e.is_dir() && is_audio_extension(&extension);
+        let is_video = !e.is_dir() && is_video_extension(&extension);
+        let playing = self.playing_audio.as_ref() == Some(&media_path);
+        let mut audio_toggle: Option<bool> = None;
+        let mut play_video = false;
         let editing = self.preview.as_ref().is_some_and(|p| p.editing);
         let can_edit = self.preview.as_ref().is_some_and(|p| p.can_edit());
         let not_editable = self.preview.as_ref().and_then(|p| p.not_editable.clone());
@@ -5312,6 +5372,24 @@ impl HDesktopSearchApp {
             }
             if ui.button("Copy path").clicked() {
                 action = Some(RowAction::CopyPath);
+            }
+            if is_audio {
+                let label = if playing { "Stop audio" } else { "Play audio" };
+                if ui
+                    .button(label)
+                    .on_hover_text("Play this audio file inside H-DesktopSearch")
+                    .clicked()
+                {
+                    audio_toggle = Some(!playing);
+                }
+            }
+            if is_video
+                && ui
+                    .button("Play video")
+                    .on_hover_text("Open the video in the default media player")
+                    .clicked()
+            {
+                play_video = true;
             }
             if !e.is_dir() {
                 if !editing {
@@ -5338,6 +5416,23 @@ impl HDesktopSearchApp {
                 action = Some(RowAction::Properties);
             }
         });
+        if let Some(play) = audio_toggle {
+            if play {
+                match crate::media::play_audio(&media_path) {
+                    Ok(()) => {
+                        self.playing_audio = Some(media_path.clone());
+                        self.set_status(format!("Playing {}", name));
+                    }
+                    Err(error) => self.set_status(format!("Cannot play audio: {error}")),
+                }
+            } else {
+                crate::media::stop_audio();
+                self.playing_audio = None;
+            }
+        }
+        if play_video {
+            action = Some(RowAction::Open);
+        }
 
         if editing {
             let (dirty, conflict) = self
@@ -5571,12 +5666,17 @@ impl HDesktopSearchApp {
         let mut apply_rules = false;
         let (mut quick_toggled, mut hotkey_lost_focus) = (false, false);
         let mut page = self.settings_page;
+        let screen = ctx.content_rect();
+        let window_size = egui::vec2(
+            (screen.width() - 80.0).clamp(900.0, 1220.0),
+            (screen.height() - 70.0).clamp(600.0, 860.0),
+        );
         egui::Window::new("Options")
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
-            .default_size([1040.0, 680.0])
-            .min_size([760.0, 500.0])
+            .default_size(window_size)
+            .min_size([820.0, 560.0])
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     // The Options sidebar, like the reference's settings window.
@@ -5597,17 +5697,31 @@ impl HDesktopSearchApp {
                             ui.add_space(4.0);
                             for entry in SettingsPage::ALL {
                                 let selected = page == entry;
-                                let text = RichText::new(entry.label()).size(13.5);
-                                let response = ui
-                                    .add_sized(
-                                        [180.0, 28.0],
-                                        egui::Button::new(text)
-                                            .selected(selected)
-                                            .frame(selected)
-                                            .corner_radius(3),
-                                    )
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                if response.clicked() {
+                                let (row_rect, row_response) = ui.allocate_exact_size(
+                                    egui::vec2(182.0, 28.0),
+                                    egui::Sense::click(),
+                                );
+                                if selected {
+                                    ui.painter().rect_filled(row_rect, 3.0, theme::accent_dim());
+                                } else if row_response.hovered() {
+                                    ui.painter()
+                                        .rect_filled(row_rect, 3.0, theme::widget_hover());
+                                }
+                                ui.painter().text(
+                                    egui::pos2(row_rect.left() + 16.0, row_rect.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    entry.label(),
+                                    egui::FontId::proportional(13.5),
+                                    if selected {
+                                        theme::on_selection()
+                                    } else {
+                                        theme::text()
+                                    },
+                                );
+                                if row_response
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                                {
                                     page = entry;
                                 }
                             }
@@ -5745,14 +5859,34 @@ impl HDesktopSearchApp {
                                 ui.end_row();
                                 for (index, rule) in self.folder_rules.iter_mut().enumerate() {
                                     let is_selected = selected == Some(index);
+                                    let is_skip = rule.action == FolderAction::Skip;
                                     let path_text = rule.path.display().to_string();
-                                    let response = ui.add(
-                                        egui::Button::new(RichText::new(path_text).size(12.5))
-                                            .selected(is_selected)
-                                            .frame(is_selected)
-                                            .min_size(egui::vec2(300.0, 20.0)),
+                                    let (path_rect, path_response) = ui.allocate_exact_size(
+                                        egui::vec2(330.0, 22.0),
+                                        egui::Sense::click(),
                                     );
-                                    if response.clicked() {
+                                    if is_selected {
+                                        ui.painter().rect_filled(
+                                            path_rect,
+                                            2.0,
+                                            theme::selection(),
+                                        );
+                                    }
+                                    let path_color = if is_selected {
+                                        theme::on_selection()
+                                    } else if is_skip {
+                                        theme::error()
+                                    } else {
+                                        theme::text()
+                                    };
+                                    ui.painter().text(
+                                        egui::pos2(path_rect.left() + 8.0, path_rect.center().y),
+                                        egui::Align2::LEFT_CENTER,
+                                        path_text,
+                                        egui::FontId::proportional(12.5),
+                                        path_color,
+                                    );
+                                    if path_response.clicked() {
                                         selected = Some(index);
                                     }
                                     ui.horizontal(|ui| {
@@ -5760,27 +5894,44 @@ impl HDesktopSearchApp {
                                             egui::vec2(16.0, 16.0),
                                             egui::Sense::hover(),
                                         );
-                                        icons::paint_colorful(
-                                            ui.painter(),
-                                            rect,
-                                            if rule.action == FolderAction::Skip {
-                                                Icon::Folder
-                                            } else {
-                                                Icon::FolderFile
-                                            },
-                                        );
+                                        if is_skip {
+                                            ui.painter().circle_filled(
+                                                rect.center(),
+                                                5.0,
+                                                theme::error(),
+                                            );
+                                        } else {
+                                            icons::paint_colorful(
+                                                ui.painter(),
+                                                rect,
+                                                Icon::FolderFile,
+                                            );
+                                        }
                                         ui.label(
-                                            RichText::new(if rule.action == FolderAction::Skip {
+                                            RichText::new(if is_skip {
                                                 "Skipped"
                                             } else {
                                                 "Files"
                                             })
-                                            .size(12.0),
+                                            .size(12.0)
+                                            .color(
+                                                if is_skip {
+                                                    theme::error()
+                                                } else {
+                                                    theme::text()
+                                                },
+                                            ),
                                         );
                                     });
                                     let before = rule.action;
+                                    let action_text =
+                                        RichText::new(rule.action.label()).color(if is_skip {
+                                            theme::error()
+                                        } else {
+                                            theme::text()
+                                        });
                                     egui::ComboBox::from_id_salt(("folder_action", index))
-                                        .selected_text(rule.action.label())
+                                        .selected_text(action_text)
                                         .width(180.0)
                                         .show_ui(ui, |ui| {
                                             for choice in
@@ -7121,7 +7272,46 @@ fn column_widths(columns: &[ColumnKind], available: f32) -> Vec<f32> {
             open.retain(|&j| j != i);
         }
     }
+    let total: f32 = widths.iter().sum();
+    if total > available && available > 0.0 && !widths.is_empty() {
+        // Too many columns for the pane: shrink every column proportionally down to a small floor
+        // rather than letting the table draw under the preview pane. Columns stay inside the
+        // result pane and are clipped there.
+        let floor = 22.0_f32.min(available / widths.len() as f32);
+        let mut excess = total - available;
+        for _ in 0..widths.len() + 1 {
+            if excess <= 0.01 {
+                break;
+            }
+            let room: f32 = widths.iter().map(|width| (width - floor).max(0.0)).sum();
+            if room <= 0.0 {
+                break;
+            }
+            let take_total = excess.min(room);
+            for width in &mut widths {
+                let extra = (*width - floor).max(0.0);
+                *width -= extra * take_total / room;
+            }
+            excess = widths.iter().sum::<f32>() - available;
+        }
+    }
     widths
+}
+
+/// Whether an extension is an audio format the preview can play.
+fn is_audio_extension(ext: &str) -> bool {
+    matches!(
+        ext,
+        "mp3" | "wav" | "flac" | "aac" | "ogg" | "wma" | "m4a" | "opus" | "mid" | "midi"
+    )
+}
+
+/// Whether an extension is a video format the preview can hand to the media player.
+fn is_video_extension(ext: &str) -> bool {
+    matches!(
+        ext,
+        "mp4" | "mkv" | "avi" | "mov" | "wmv" | "webm" | "flv" | "mpg" | "mpeg" | "m4v"
+    )
 }
 
 /// A short name for a thumbnail card, with an ellipsis when it does not fit.
@@ -7865,6 +8055,7 @@ impl eframe::App for HDesktopSearchApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         // Asks the background thread to remove the tray icon; main waits briefly for it to finish.
+        crate::media::stop_audio();
         self.background = None;
     }
 }

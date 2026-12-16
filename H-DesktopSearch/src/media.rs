@@ -112,6 +112,72 @@ fn hidden_command(program: &str) -> std::process::Command {
     command
 }
 
+#[cfg(windows)]
+fn mci_send(command: &str) -> u32 {
+    #[link(name = "winmm")]
+    unsafe extern "system" {
+        fn mciSendStringW(
+            command: *const u16,
+            return_string: *mut u16,
+            return_length: u32,
+            callback: *mut core::ffi::c_void,
+        ) -> u32;
+    }
+    let wide: Vec<u16> = command.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: the command is null-terminated and the return buffer is unused.
+    unsafe { mciSendStringW(wide.as_ptr(), std::ptr::null_mut(), 0, std::ptr::null_mut()) }
+}
+
+#[cfg(windows)]
+static AUDIO_ALIAS: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
+    std::sync::OnceLock::new();
+
+/// Starts playing an audio file through Windows' built-in MCI media control.
+///
+/// Returns an error when the system cannot decode the file; the UI reports it in the status bar.
+#[cfg(windows)]
+pub fn play_audio(path: &Path) -> Result<(), String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    stop_audio();
+    let alias = format!("hdsaudio{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    let path_text = path.to_string_lossy();
+    if mci_send(&format!(
+        "open \"{path_text}\" type mpegvideo alias {alias}"
+    )) != 0
+        && mci_send(&format!("open \"{path_text}\" alias {alias}")) != 0
+    {
+        return Err("this audio file cannot be played by Windows Media".into());
+    }
+    if mci_send(&format!("play {alias}")) != 0 {
+        mci_send(&format!("close {alias}"));
+        return Err("Windows could not start audio playback".into());
+    }
+    *AUDIO_ALIAS
+        .get_or_init(|| std::sync::Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = Some(alias);
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn play_audio(_path: &Path) -> Result<(), String> {
+    Err("inline audio playback is only available on Windows".into())
+}
+
+/// Stops any audio started by [`play_audio`].
+pub fn stop_audio() {
+    #[cfg(windows)]
+    {
+        let slot = AUDIO_ALIAS.get_or_init(|| std::sync::Mutex::new(None));
+        let mut guard = slot.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(alias) = guard.take() {
+            mci_send(&format!("close {alias}"));
+        }
+    }
+}
+
 /// Decodes a video's first frame with ffmpeg when it is installed, returning straight RGBA.
 pub fn video_frame(path: &Path) -> Option<(usize, usize, Vec<u8>)> {
     for seek in ["1", "0"] {
